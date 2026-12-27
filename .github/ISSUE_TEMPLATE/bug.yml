@@ -1,0 +1,49 @@
+name: Bug report
+description: Something is broken, or behaviour differs from the documentation
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure you are on the latest version. Security issues do not belong here (see SECURITY.md).
+  - type: input
+    id: plugin-version
+    attributes:
+      label: dsh-whaleharmony version
+      description: The `/hello` version field, or the version in the profile
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH version
+      placeholder: 0.4.0-rc.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, Linux (bare metal), Linux (container), macOS, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Be specific: what was called / which tool was used / what each side showed
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / output
+      description: Remove tokens, internal addresses and session content
+      render: shell

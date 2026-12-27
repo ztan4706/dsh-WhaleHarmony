@@ -1,0 +1,28 @@
+# dsh-whaleharmony mount entry (template).
+# Real configuration belongs in your profile's cordis.patch.yml (override the
+# `- id: dsh-whaleharmony` entry); never commit a real token to the repository.
+- insert:
+    - id: dsh-whaleharmony
+      name: dsh-whaleharmony
+      config:
+        name: 'host-a'
+        port: 45911
+        # Required: the same random token (>= 12 characters) on both sides.
+        # Empty = the inbox HTTP service does not start (fail closed).
+        token: ''
+        peers: []
+        target:
+          kind: new_once
+        discovery: true
+        # Optional same-host local delivery (default off; static, applies after DSH restart).
+        # localEnabled: false registers no peer_local tool; settings.allowWorkspaces is the
+        # separate target whitelist (empty = all local targets disabled).
+        localEnabled: false
+        # 'queue' (default) or 'steer'; invalid values fall back to queue with one warning.
+        localDefaultDelivery: 'queue'
+        # Positive safe integer bytes for full relay content JSON, default 65536.
+        localMaxMessageBytes: 65536
+        # Creates per caller session per plugin process, default 5; in-memory, reset on restart.
+        localCreateLimit: 5
+        # Existing maxHop / maxPerHour also apply locally. The same maxPerHour key feeds
+        # two independent quotas: remote per-peer and local per-caller (never shared).

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "WhaleHarmony peer messaging",
+    "description": "Let two DSH instances on the same network talk to each other: each side runs a token-guarded inbox, incoming messages arrive as a chat turn, and the agent answers with the peer_send tool. Topic ids route replies straight into a bound session; archived targets stay queued as blocked deliveries. Configure name, port, a shared token, and the peer list in the plugin's settings.",
+    "detail": "docs/DETAIL.md"
+  }
+}

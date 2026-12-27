@@ -1,0 +1,192 @@
+# dsh-WhaleHarmony protocol (protocol 2)
+
+Goal: two independent implementations of dsh-WhaleHarmony can interoperate by reading only this page. The plugin version (`version`, string) and the protocol number (`protocol`, integer) are separate: the plugin can release new versions while the protocol stays at 2 until a breaking change.
+
+Examples use the generic hosts `host-a` and `peer-b`, generic workspace paths and synthetic session ids such as `session-00000001-0000-4000-8000-000000000001`.
+
+## Conventions
+
+- Transport: plain HTTP/1.1, JSON body (`content-type: application/json`).
+- Auth: `Authorization: Bearer <token>`; `?token=<token>` is also accepted. A wrong or missing token returns `401 {"ok":false,"error":"unauthorized"}`.
+- Time: ISO 8601 UTC.
+- **Adding fields is compatible**: old implementations must ignore unknown fields. Removing fields, changing their meaning or changing routes is a protocol break.
+- `version` is the plugin version (string); `protocol` is the protocol number (integer). Historically (before 0.2.0) `version` held the integer 1; treat a numeric `version` as a very old peer.
+- Lossless JSON: optional fields that are absent in responses are `null` or omitted, never `undefined`.
+
+## GET /hello
+
+Liveness probe and self-introduction. Read-only; safe to call often.
+
+**200**
+
+```json
+{
+  "ok": true,
+  "name": "peer-b",
+  "peer": "dsh-whaleharmony",
+  "version": "1.0.0",
+  "protocol": 2,
+  "features": { "directed": true, "links": true, "linkCreate": true, "topics": true },
+  "sessions": 1,
+  "inbox": 5,
+  "outbox": 2,
+  "host": "5f3a9c21",
+  "maxHop": 2,
+  "port": 45911,
+  "started": "2026-01-01T00:00:00.000Z",
+  "pinned": "session-00000001-0000-4000-8000-000000000001",
+  "hopLimit": 2,
+  "handoff": { "enabled": true, "mode": "auto", "why": "…" },
+  "time": "2026-01-01T00:00:00.000Z"
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `ok` | yes | `true` |
+| `name` | yes | This side's name; peers match it against `peers[].name`. |
+| `peer` | no | Product identifier; `dsh-whaleharmony` in 1.0.0 (older releases said `dsh-peer`). |
+| `version` | yes | Plugin version string. |
+| `protocol` | 0.4.0+ | Protocol number; absent = 1. |
+| `features` | 0.5.0+ | Capability table. `directed` (explicit route), `links` (link routing), `linkCreate` (peer-initiated link creation), `topics` (1.0.0: topic routing). Missing = old peer: directed sends degrade locally, the link page refuses, topic sends are never attempted. |
+| `sessions` | yes | Number of live sessions. |
+| `inbox` | yes | Inbox size. |
+| `outbox` | 0.4.21+ | Outbox entries waiting for retry. |
+| `host` | 0.4.22+ | Short host process id. |
+| `maxHop` | 0.2.0+ | Global hop limit. |
+| `port` / `started` / `pinned` | 0.4.2+ | Listen port / plugin start time / pinned inbox session id (empty string when none). |
+| `hopLimit` | 0.4.11+ | Effective hop limit for the pinned session. |
+
+Readers must tolerate missing fields.
+
+## POST /message
+
+Hand one message to the peer; the peer delivers it into a session and starts a turn.
+
+**Request**
+
+```json
+{
+  "from": "host-a",
+  "text": "message body, at most 24k characters",
+  "id": "uuid, optional; the same id is a duplicate (dedupe survives restarts)",
+  "originId": "optional; origin of a forwarded chain, loops back are dropped",
+  "intent": "note | question | handoff",
+  "chain": "uuid of the thread",
+  "hop": 1,
+  "fromSession": "session-… (optional, sender session code)",
+  "route": { "workspace": "/abs/path or omitted", "session": "\"new\" or <sessionId>" },
+  "topicId": "topic-<uuid>, optional",
+  "topicEcho": true
+}
+```
+
+- `intent` defaults to `note`; `question` asks for a reply, `handoff` asks for a short acknowledgement.
+- `chain` + `hop` limit ping-pong: `hop > hopLimit` → `400 {"ok":false,"error":"…"}`.
+- A duplicate `id` is not delivered again but still returns `200` (idempotent).
+- `id` is generated once by the sender and stays the same across outbox retries.
+- `originId` (optional): a forwarded/looped message keeps its origin; a receiver that has seen the origin acknowledges with `"duplicate": true, "reason": "origin-seen"`.
+
+### Routing priority
+
+1. `route` (object) **and** `topicId` (non-empty string) together → `400 E_ROUTE_AMBIGUOUS`, nothing is delivered.
+2. Otherwise, if `topicId` is present:
+   - Format: must be a string; trimmed non-empty; at most 128 characters → else `400 E_TOPIC_BAD`.
+   - Look the topic up in the receiver's `topics.json`:
+     - Found: closed → `410 E_TOPIC_CLOSED`; `from` is not the bound `peer` → `403 E_TOPIC_FORBIDDEN`; bound session archived → `409 E_TOPIC_TARGET_ARCHIVED`; bound session not live / not top-level / subagent / canonical cwd outside `settings.allowWorkspaces` → `403 E_TOPIC_FORBIDDEN`. Success: the target is fixed to the bound session, `routeSource: "topic"`.
+     - Not found **and** `topicEcho === true`: the sender owns the topic; the receiver delivers the message through its normal route (link → pin/default) and keeps the `topicId` in the inbox item and injected prompt so its agent can reply with the same ticket. This is how a topic owner asks a peer for an answer.
+     - Not found otherwise: `404 E_TOPIC_UNKNOWN`.
+   - Every rejection above happens **before** dedupe and rate limiting: it writes one `delivery.jsonl` row with `phase: "route-rejected"` and the error `code` (plus `topicId` when known), and writes no seen entry, consumes no quota, adds no inbox item, enqueues no delivery and never falls back to a link or the pin.
+3. No `topicId`: the 0.11.0 order is unchanged — explicit `route` → `link(from, fromSession)` → pinned inbox → default target (`new_once` or configured session).
+
+### Injected prompt guide
+
+A message with a `topicId` (routed or echoed) is delivered with this fixed line, and without the hop+1/limit advice:
+
+```
+Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务，可新开 chain / hop=1，不必沿用原 chain。
+```
+
+A message without `topicId` keeps the previous chain guidance (reply with the same chain and `hop + 1`, or write to a shared directory / handoff document at the limit).
+
+**200**
+
+```json
+{
+  "ok": true,
+  "id": "…",
+  "intent": "note",
+  "chain": "…",
+  "hop": 1,
+  "name": "peer-b",
+  "queued": false,
+  "route": { "source": "topic", "target": { "kind": "session", "sessionId": "session-00000001-0000-4000-8000-000000000001" } },
+  "topicId": "topic-0f0e0d0c-0b0a-4908-8706-050403020100"
+}
+```
+
+- `queued: true` means the target session is busy and the message is queued (not a failure; do not resend).
+- Duplicates return `200` with `duplicate: true` and `reason` (`id-seen` / `origin-seen`), `queued: false`.
+- `route.source` is one of `default`, `link`, `explicit`, `topic`. `topicId` is `null` when none was sent.
+- `429` = rate limit (per source, default 20 per hour); do not retry immediately.
+
+## GET /messages?limit=10
+
+Recent inbox items (in-memory copy of `inbox.jsonl`, at most 100).
+
+```json
+{ "ok": true, "items": [ { "id": "…", "from": "…", "text": "…", "intent": "…", "chain": "…", "hop": 1, "at": "…", "topicId": "topic-…" } ] }
+```
+
+`topicId` is present only when the message carried one. Items sent before 1.0.0 stay unchanged.
+
+## GET /sessions
+
+Live sessions on this side (used by the link page). Only peers with `features.linkCreate === true` call it.
+
+```json
+{
+  "ok": true,
+  "name": "peer-b",
+  "version": "1.0.0",
+  "features": { "directed": true, "links": true, "linkCreate": true },
+  "sessions": [
+    { "id": "session-00000001-0000-4000-8000-000000000001", "short": "00000001", "title": "Review", "preset": "standard", "busy": false, "links": [] }
+  ]
+}
+```
+
+Only live sessions are listed; archived sessions cannot be linked.
+
+## POST /link
+
+Create a 1:1 link between one session on each side.
+
+```json
+{ "from": "peer-b", "fromSession": "00000002-0000-4000-8000-000000000002", "action": "new", "title": "Review" }
+{ "from": "peer-b", "fromSession": "00000002-0000-4000-8000-000000000002", "action": "bind", "session": "00000001" }
+```
+
+- `action: "new"` creates an empty session dedicated to the link.
+- `action: "bind"` binds an existing local live session (full id or 8-char short code).
+- `title` is used for the new session's name and for display only.
+
+Response: `{ "ok": true, "link": { id, peer, local, remoteHint }, "session": { id, short, title } }`.
+
+Errors: `400 E_NO_FROM_SESSION`, `400 E_ACTION`, `404 E_SESSION_NOT_FOUND`, `500 E_CREATE_FAILED`. Repeated requests for the same `(peer, local, remoteHint)` are idempotent.
+
+## Delivery semantics
+
+After accepting `/message`, the receiver must turn the text into a turn in a session (not just write a file):
+
+1. Route as described above.
+2. Busy target: return `200` with `queued: true` (never 500) and retry in the background for up to the retry window.
+3. If the target session was archived, the accepted message is **not dropped**: the job stays in `delivery-queue.json` with `status: "blocked"`, `blockedReason: "target-archived"`, `blockedAt` and `attempts`; a delivery row `{ ok: false, phase: "target-archived", retained: true }` is appended; later queued jobs keep flowing. A local `peer_topic rebind` (or an equivalent manual action) retargets and resumes it exactly once. Blocked jobs are not retried automatically on startup.
+4. Delivery results are appended to `delivery.jsonl` (one JSON object per line, `id` matching the message id); `peer_inbox` summarizes the latest record per message as `{ ok, phase, at, retained }`.
+
+## Versioning and compatibility
+
+- Adding fields and routes is allowed; readers must ignore unknown fields.
+- Removing fields, changing field meaning, changing routes or auth requires a new `protocol` number and a breaking-change note.
+- `peer_*` tool names, the data directory `$DSH_HOME/storages/dsh-peer`, the `<!-- dsh-peer:<id> -->` marker and the `dshPeer` discovery keys are stable compatibility identifiers.
+- The panel API prefix is `/api/dsh-whaleharmony` since 1.0.0 (it was `/api/dsh-peer` before; no external callers).

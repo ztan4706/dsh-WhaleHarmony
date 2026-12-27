@@ -1,0 +1,36 @@
+# Mount entry for dsh-whaleharmony. Copy it into your profile's cordis.patch.yml
+# or edit it here. Both sides must use the same token; peers lists the other side's
+# http://<ip>:<port>.
+- insert:
+    - id: dsh-whaleharmony
+      name: dsh-whaleharmony
+      config:
+        name: 'host-a'
+        port: 45911
+        token: 'replace-with-a-shared-token'
+        peers:
+          - name: 'peer-b'
+            url: 'http://192.168.1.10:45911'
+        target:
+          kind: new_once
+        discovery: true
+        maxHop: 2
+        maxPerHour: 20
+        # Optional same-host local fast lane. Static: change localEnabled only at restart.
+        # Default off: peer_local is not registered and the plugin keeps its old tools.
+        localEnabled: false
+        # Default delivery for peer_local send when the call omits delivery: 'queue' or 'steer'.
+        # Anything else falls back to 'queue' with one warning.
+        localDefaultDelivery: 'queue'
+        # UTF-8 JSON byte limit of the complete relay content (attribution + metadata + body).
+        localMaxMessageBytes: 65536
+        # Maximum peer_local create calls per caller session for this plugin process.
+        # In-memory only; a process restart resets it by design.
+        localCreateLimit: 5
+        # maxPerHour controls TWO independent quotas: the existing remote per-peer quota
+        # and a separate local per-caller rolling-hour quota. They never share or refund
+        # each other's slots. maxHop applies to local send as well.
+        # Local targets also require settings.allowWorkspaces to be non-empty and to
+        # contain the caller/target canonical cwd (or the registered create workspace).
+        # Topic routing (peer_topic / topicId) uses the same allowWorkspaces whitelist
+        # for its target sessions; see README.md and docs/PROTOCOL.md.

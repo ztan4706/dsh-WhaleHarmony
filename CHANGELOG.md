@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to dsh-WhaleHarmony are documented here. The project was previously named `dsh-peer`; this changelog starts with the first public release, 1.0.0.
+
+## 1.0.0 — 2026-12-28
+
+The first public release of **dsh-WhaleHarmony**. Project renamed to WhaleHarmony; the package name is `dsh-whaleharmony`, the repository is `ztan4706/dsh-WhaleHarmony`, the plugin export name is `dsh-whaleharmony`, the client module loader id is `dsh-whaleharmony`, and the fresh-install `cordis.patch.yml` entry uses `id: dsh-whaleharmony` / `name: dsh-whaleharmony`. The panel API prefix moved to `/api/dsh-whaleharmony` (server registration, client fetches and tests updated).
+
+### Added — topics (reply routing)
+
+- New `peer_topic` tool (`list` / `create` / `rebind` / `close`) with `additionalProperties: false` and `required: ["action"]`.
+  - `create` binds one configured peer and one local top-level session (default: the calling session) to a fresh `topic-<uuid>` (122 random bits, no session/path/role encoded). The session must be live, top-level, not a subagent, and its canonical cwd must be inside `settings.allowWorkspaces` (realpath + case-normalized).
+  - `list` returns topics with `closedAt` and `pendingBlocks`, optionally filtered by `peer`.
+  - `rebind` updates the binding, re-targets and resumes that topic's blocked jobs and returns `{ ok: true, topic, resumed: N }`; invalid targets are refused without touching the binding; rebinding to the same session is idempotent.
+  - `close` sets `closedAt`; it returns `E_TOPIC_PENDING` (and does not close) while undelivered blocked jobs of the topic remain.
+  - Stable error codes: `E_TOPIC_BAD_ARGS`, `E_TOPIC_UNKNOWN`, `E_TOPIC_CLOSED`, `E_TOPIC_FORBIDDEN`, `E_TOPIC_PENDING`, `E_TOPIC_LIMIT` (plus `E_TOPIC_LOCKED` if the store cannot be locked). The tool never writes `settings.json`.
+- New `topics.js` module: topic id generation/validation, whole-document shape validation, pure lookup/update helpers and error-code constants (Node built-ins only).
+- `topics.json` in `$DSH_HOME/storages/dsh-peer/topics.json` with `{ version: 1, topics: { "topic-<uuid>": { peer, localSessionId, workspace, createdAt, updatedAt, closedAt } } }`; file lock + temp file + atomic rename; corrupt JSON is backed up as `topics.json.corrupt-<ts>` and the table starts empty; limit of 500 entries including closed ones (`E_TOPIC_LIMIT`, no eviction).
+- `GET /hello`: `features.topics: true`; `/hello.peer` is `dsh-whaleharmony` (protocol stays 2).
+- `POST /message`: optional `topicId` (trimmed, non-empty, ≤128 characters). `route` + `topicId` → `400 E_ROUTE_AMBIGUOUS`. Topic validation runs before dedupe and rate limiting and never falls back to link/pin: format `400 E_TOPIC_BAD` → unknown `404 E_TOPIC_UNKNOWN` → closed `410 E_TOPIC_CLOSED` → `from` is not the topic's peer `403 E_TOPIC_FORBIDDEN` → archived target `409 E_TOPIC_TARGET_ARCHIVED` or otherwise invalid target `403 E_TOPIC_FORBIDDEN`. Failures write one `route-rejected` audit row only: no seen entry, no quota, no inbox item, no delivery. Success returns `route: { source: "topic", target }` and records `routeSource: "topic"`, `resolvedSession`.
+- `peer_send.topicId`: the message and outbox entry carry the value; retries keep the same message id. Before any POST the sender checks `/hello.features.topics === true`: explicitly unsupported → local `E_TOPIC_UNSUPPORTED` with zero POSTs; offline/unknown → outbox (with `topicId`), and every retry re-checks `/hello`; a peer that turns out old gets a dead letter with `phase: "topic-unsupported"` and is never sent bare or downgraded.
+- A topic owner forwards its ticket with `topicEcho: true` (added by `peer_send` when the topic is bound locally): the receiving peer does not own that topic and delivers the message through its normal route, keeping the `topicId` in the inbox item and injected prompt so its agent can reply with it. A plain unknown `topicId` is still `404 E_TOPIC_UNKNOWN`.
+- Incoming messages with a `topicId` are injected with the fixed guide `Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务，可新开 chain / hop=1，不必沿用原 chain。` — no hop+1 / limit advice. Messages without `topicId` keep the previous guide text (the internal-channel wording was replaced with "a shared directory or handoff document").
+- `inbox` items and `GET /messages` carry the optional `topicId`.
+
+### Added — retained (blocked) deliveries and delivery status
+
+- `delivery-queue.json` jobs may carry `topicId`, `status` (`"blocked"` only; queued is the default and omitted), `blockedReason`, `blockedAt`, `attempts`. Legacy entries without the new fields load as queued.
+- When delivery hits `peer_target_archived`, the job is kept and marked `status: "blocked"`, `blockedReason: "target-archived"`, `blockedAt`, `attempts`; `delivery.jsonl` records `ok: false, phase: "target-archived", retained: true` (plus `topicId` when present); the topic is never deleted. Jobs without a topic are retained and visible too, and are never auto-rerouted.
+- `pump` picks the first job whose `status !== "blocked"`: a blocked head never wedges later queued jobs. Startup recovers queued jobs only; blocked jobs stay until a human rebinds or re-sends.
+- `peer_topic rebind` moves the topic's blocked jobs to queued (clearing the blocked fields and pointing them at the new session) and pumps. If the new target is archived before delivery the job becomes blocked again — no loss and no second success record.
+- `delivery.jsonl` / delivery audit gain optional `topicId` and `retained`; old rows are unchanged.
+- `peer_inbox`: each item keeps its old fields and adds `topicId` (or `null`) and `delivery`: the latest `delivery.jsonl` record for that message as `{ ok, phase, at, retained }`, or `null` when there is none.
+
+### Compatibility
+
+- Tool names (`peer_send`, `peer_list`, `peer_pin`, `peer_link`, `peer_discover`, `peer_inbox`, `peer_set_defaults`, `peer_local`), `settings.links` / pin semantics, the data directory `$DSH_HOME/storages/dsh-peer/*`, the message marker `<!-- dsh-peer:<id> -->`, and the discovery/protocol keys `dshPeer` are kept. Protocol is still 2.
+- The same-host `peer_local` relay header now says `via WhaleHarmony`; its structure is unchanged. `/hello.peer` is `dsh-whaleharmony`.
+- Supported DSH range: `>=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1` — this release supports DSH 0.4.0-rc.1. It does not cover the future 0.4.0 final or 0.3.x: **the next host version needs an `engines` update**.
+
+### Changed
+
+- `package.json`: name `dsh-whaleharmony`, version `1.0.0`, no `private` flag, repository/homepage/bugs point at `ztan4706/dsh-WhaleHarmony`, `files` includes `topics.js` (and `CHANGELOG.md`), `scripts.test` runs `tests/api.mjs && tests/local.mjs && tests/topics.mjs`, engines as above.
+- Public documentation rewritten for the public tree: README, this changelog, `docs/PROTOCOL.md`, `docs/DETAIL.md`, `SECURITY.md`, `CONTRIBUTING.md`, issue/PR templates, `examples/config.yml`, `cordis.patch.yml`, locale files, MIT license (copyright holder `ztan4706`). Internal design documents were removed and test fixtures use generic hosts/workspaces/synthetic sessions.
+
+### Tests
+
+- `tests/api.mjs`: 57/57 PASS (renamed API prefix, features and fixtures updated).
+- `tests/local.mjs`: 33/33 PASS (relay wording updated).
+- `tests/topics.mjs` (new, node:test/assert): 10/10 PASS covering topic lifecycle, the two-instance reply loop, multi-topic isolation, fail-closed validation, capability negotiation, guide text, persistence and limits, blocked retention/pump behavior, rebind exactly-once across a restart, and `peer_inbox` delivery status. Run against the unmodified 0.11.0 code as a red baseline: 10/10 failed.
+
+### Upgrade notes
+
+- Restart DSH after installing/upgrading (modules are cached per URL).
+- When migrating a profile from `dsh-peer`, change the dependency and `dsh.profile.bundles` entry and the `cordis.patch.yml` entry `id`/`name` to `dsh-whaleharmony`; keep the `config` block and the data directory unchanged.
+- Both peers need 1.0.0 for the topic loop. Sending a topic to a peer that does not advertise topics fails with `E_TOPIC_UNSUPPORTED` instead of being delivered silently.

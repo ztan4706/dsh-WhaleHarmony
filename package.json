@@ -1,0 +1,65 @@
+{
+  "name": "dsh-whaleharmony",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Cross-host agent-to-agent messaging for DeepSeek Harness: a token-guarded HTTP inbox per side, topic-routed replies, retained blocked deliveries, hop limits and automatic context handoff.",
+  "author": "ztan4706",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ztan4706/dsh-WhaleHarmony.git"
+  },
+  "homepage": "https://github.com/ztan4706/dsh-WhaleHarmony#readme",
+  "bugs": {
+    "url": "https://github.com/ztan4706/dsh-WhaleHarmony/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek",
+    "deepseek-harness",
+    "dsh-plugin",
+    "agent",
+    "messaging",
+    "peer",
+    "whaleharmony"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "local-transport.js",
+    "workspace-compat.js",
+    "topics.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "examples",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "test": "node tests/api.mjs && node tests/local.mjs && node tests/topics.mjs"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    },
+    "kind": "plugin"
+  }
+}

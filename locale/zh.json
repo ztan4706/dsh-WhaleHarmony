@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "WhaleHarmony 对等连接",
+    "description": "让同一局域网里的两台 DSH 互相说话：每端跑一个带令牌的收件箱，对端发来的消息会以聊天消息的形式落进会话并唤起一轮，收到的一方用 peer_send 工具回过去。带 topicId 的回执直接落进绑定的会话；目标归档后消息留在队列里标为 blocked。在插件设置里填名字、端口、共享令牌和对端地址。",
+    "detail": "docs/DETAIL.md"
+  }
+}
