@@ -183,6 +183,10 @@ npm test                # runs all three
 
 Tests use only Node built-ins, point `DSH_HOME` at temporary directories and clean them up. `tests/topics.mjs` starts real loopback instances with fake host services.
 
+## Acknowledgements
+
+The optional same-host fast lane (`peer_local`) was inspired by [`tonyzdev/dsh-session-messaging`](https://github.com/tonyzdev/dsh-session-messaging) (MIT) — a plugin that lets top-level DSH sessions find, message and spawn each other. Thank you to its author and contributors. This project is not a fork and vendors no upstream code; `peer_local` reimplements the idea inside this plugin's existing allow-list, hop/intent and handoff guards.
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).

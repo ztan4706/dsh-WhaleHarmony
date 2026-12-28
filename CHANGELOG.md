@@ -2,6 +2,12 @@
 
 All notable changes to dsh-WhaleHarmony are documented here. The project was previously named `dsh-peer`; this changelog starts with the first public release, 1.0.0.
 
+## 1.0.2 — 2026-12-28
+
+### Changed
+
+- README (English and Chinese): added an Acknowledgements section thanking [`tonyzdev/dsh-session-messaging`](https://github.com/tonyzdev/dsh-session-messaging) (MIT), whose same-host session messaging inspired the optional `peer_local` fast lane. Documentation only; no code change.
+
 ## 1.0.1 — 2026-12-28
 
 Documentation and metadata patch; no runtime behavior change.

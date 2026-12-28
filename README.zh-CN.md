@@ -183,6 +183,10 @@ npm test                # 三套都跑
 
 测试只用 Node 内置模块，会把 `DSH_HOME` 指向临时目录并在用后清理。`tests/topics.mjs` 会起带假宿主服务的真实 loopback 实例。
 
+## 致谢
+
+可选的同宿主快车道（`peer_local`）灵感来自 [`tonyzdev/dsh-session-messaging`](https://github.com/tonyzdev/dsh-session-messaging)（MIT）——一个让 DSH 顶层会话互相查找、发消息、拉起新会话的插件。谢谢它的作者与贡献者。本项目不是它的 fork，也没有内置上游代码；`peer_local` 是把这一思路接进本插件既有白名单、hop/intent 与换棒护栏里重新实现的。
+
 ## 许可证
 
 MIT — 见 [`LICENSE`](LICENSE)。

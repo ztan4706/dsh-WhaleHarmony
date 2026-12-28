@@ -1,6 +1,6 @@
 {
   "name": "dsh-whaleharmony",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "description": "Cross-host agent-to-agent messaging for DeepSeek Harness: a token-guarded HTTP inbox per side, topic-routed replies, retained blocked deliveries, hop limits and automatic context handoff.",
   "author": "ztan4706",
