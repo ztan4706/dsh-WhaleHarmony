@@ -1,5 +1,7 @@
 # dsh-WhaleHarmony
 
+**English** | [简体中文](README.zh-CN.md)
+
 **English tl;dr** — dsh-WhaleHarmony is a DeepSeek Harness plugin that lets DSH agents on different hosts (or the same host) talk to each other. Each side runs a token-guarded HTTP inbox; incoming messages arrive as a chat turn and the agent answers with `peer_send`. Version 1.0.0 adds **topics**: a reply that carries the same `topicId` is routed straight into the bound local session, even with a new chain at `hop=1`. Deliveries whose target session was archived are no longer silently dropped: they stay in the queue as `blocked`, can be resumed with `peer_topic rebind`, and are visible in `peer_inbox` with their delivery status. An optional same-host fast lane (`peer_local`) is included. The plugin was previously named `dsh-peer`; tool names (`peer_*`), the data directory (`$DSH_HOME/storages/dsh-peer`), the message marker `<!-- dsh-peer:<id> -->` and protocol version 2 are kept for compatibility.
 
 ## What it does
@@ -15,7 +17,7 @@
 
 | Item | Requirement | Notes |
 | --- | --- | --- |
-| DSH | `engines.dsh`: `>=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1` | This release supports DSH **0.4.0-rc.1**. It does not cover the future 0.4.0 final or 0.3.x; **the next host version needs an `engines` update**. |
+| DSH | `engines.dsh`: `>=0.4.0-rc.1 <0.5.0` | Tested on DSH **0.4.0-rc.1**; the range covers the 0.4.0 line (including the 0.4.0 final release) up to 0.4.x. DSH 0.5.0 and later need an `engines` update. |
 | Node | `>=22` (`engines.node`) | Pure ESM, Node built-ins only; no third-party dependencies. |
 | Python | not required | |
 | Platform | Windows / macOS / Linux | Paths are compared canonically (realpath + case normalization on Windows). |
@@ -29,6 +31,8 @@ Either let the DSH CLI add the plugin, or edit the profile by hand:
 ```bash
 dsh plugin --profile desktop add file:/path/to/dsh-WhaleHarmony
 ```
+
+The GitHub release `.tgz` is packed for `dsh plugin add` / `pnpm`: it has no `package/` top-level directory, so `npm install <tgz>` does not accept it. You can also unpack the source archive or use a local checkout with `link:`.
 
 ```jsonc
 // $DSH_HOME/profiles/<name>/package.json
@@ -137,7 +141,7 @@ Messages without `topicId` keep the previous guide (only the product wording cha
 
 ## Protocol summary
 
-`GET /hello`, `POST /message`, `GET /messages`, `GET /sessions`, `POST /link`; protocol stays **2**. `/hello.features` is now `{ directed, links, linkCreate, topics: true }`. `/message` accepts an optional `topicId` (trimmed, non-empty, ≤128 characters). With a `topicId`, the checks run before dedupe/rate-limit and never fall back to link/pin: format `400 E_TOPIC_BAD` → unknown `404 E_TOPIC_UNKNOWN` → closed `410 E_TOPIC_CLOSED` → `from` is not the bound peer `403 E_TOPIC_FORBIDDEN` → target archived `409 E_TOPIC_TARGET_ARCHIVED` / otherwise invalid `403 E_TOPIC_FORBIDDEN`. Failures write one `route-rejected` audit row only — no seen entry, no quota, no inbox item, no delivery. Success returns `route: { source: "topic", target }` and records `routeSource: "topic"`.
+`GET /hello`, `POST /message`, `GET /messages`, `GET /sessions`, `POST /link`; protocol stays **2**. `/hello.features` is now `{ directed, links, linkCreate, topics: true }`. `/message` accepts an optional `topicId` (trimmed, non-empty, ≤128 characters). With a `topicId`, the checks run before dedupe/rate-limit and never fall back to link/pin: non-string / empty / over-128 `400 E_TOPIC_BAD` → unknown `404 E_TOPIC_UNKNOWN` → closed `410 E_TOPIC_CLOSED` → `from` is not the bound peer `403 E_TOPIC_FORBIDDEN` → target archived `409 E_TOPIC_TARGET_ARCHIVED` / otherwise invalid `403 E_TOPIC_FORBIDDEN`. Failures write one `route-rejected` audit row only — no seen entry, no quota, no inbox item, no delivery. Success returns `route: { source: "topic", target }` and records `routeSource: "topic"`.
 
 `route` and `topicId` together are rejected with `400 E_ROUTE_AMBIGUOUS`. The full protocol is in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
@@ -165,8 +169,8 @@ Messages without `topicId` keep the previous guide (only the product wording cha
 - Tool names, `settings.links` / pin semantics, `peer_local`'s target protocol, the data directory `$DSH_HOME/storages/dsh-peer/*`, the message marker `<!-- dsh-peer:<id> -->`, and the discovery keys (`dshPeer: "ping"/"pong"`) are unchanged from 0.11.0. `/hello.peer` and the local relay wording now say `WhaleHarmony`; old peers do not depend on them.
 - The panel API prefix moved from `/api/dsh-peer` to `/api/dsh-whaleharmony`; both the client and the tests were updated (no external callers).
 - New fields are additive: `inbox` items may carry `topicId`; `delivery.jsonl` rows may carry `topicId` and `retained`; `delivery-queue.json` jobs may carry `topicId`, `status: "blocked"`, `blockedReason`, `blockedAt`, `attempts`; `/hello.features` adds `topics`; `/message` accepts `topicId` (and `topicEcho`). Legacy queue entries without `status` are treated as queued, and old delivery rows are left untouched.
-- Supported DSH range: `>=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1` — this release supports 0.4.0-rc.1. **The next host version needs an `engines` update.**
-- See [`CHANGELOG.md`](CHANGELOG.md) for the 1.0.0 notes.
+- Supported DSH range: `>=0.4.0-rc.1 <0.5.0` — covers DSH 0.4.0-rc.1, the 0.4.0 final release and the 0.4.x line; DSH 0.5.0 and later need an `engines` update.
+- See [`CHANGELOG.md`](CHANGELOG.md) for the release notes (latest: 1.0.1).
 
 ## Development
 

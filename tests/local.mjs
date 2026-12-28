@@ -38,6 +38,7 @@ try {
 const REAL_WS1 = fs.realpathSync(WS1)
 const REAL_WS2 = fs.realpathSync(WS2)
 const REAL_WS3 = fs.realpathSync(WS3)
+const caseAlias = (p) => (process.platform === 'win32' ? p.toUpperCase() : p)
 
 const local = await import('../local-transport.js')
 const { apply, inject } = await import('../index.js')
@@ -890,10 +891,10 @@ test('A03: inject is unchanged and missing optional capabilities fail closed on 
 
 // ------------------------------------------------------------------ A04 list
 test('A04: list filters self/blank/subagent/depth/archived/foreign and preserves host order', async (t) => {
-  const aliasCwd = hasAlias ? WS2_ALIAS : WS2.toUpperCase()
+  const aliasCwd = hasAlias ? WS2_ALIAS : caseAlias(WS2)
   const h = makeHarness(t, {
     localEnabled: true,
-    settings: { allowWorkspaces: [WS1.toUpperCase(), WS2] },
+    settings: { allowWorkspaces: [caseAlias(WS1), WS2] },
     agents: [
       { id: 'session-self', cwd: WS1, status: 'running', title: 'Caller' },
       { id: 'session-run', cwd: WS1, status: 'running', title: 'Refactor Auth' },
@@ -970,7 +971,7 @@ test('A04: list filters self/blank/subagent/depth/archived/foreign and preserves
   const byRealId = await tool.execute({ action: 'list', query: 'RUN' }, exec)
   assert.equal(byRealId.total, 1)
   assert.equal(byRealId.sessions[0].sessionId, 'session-run')
-  const filteredWorkspace = await tool.execute({ action: 'list', workspace: hasAlias ? WS2_ALIAS.toUpperCase() : WS2 }, exec)
+  const filteredWorkspace = await tool.execute({ action: 'list', workspace: hasAlias ? caseAlias(WS2_ALIAS) : WS2 }, exec)
   assert.equal(filteredWorkspace.total, 3)
   assert.deepEqual(filteredWorkspace.sessions.map((row) => row.sessionId), ['session-cold', 'session-alias', 'session-untitled'])
   await assert.rejects(tool.execute({ action: 'list', workspace: WS3 }, exec), codeOf('E_LOCAL_TARGET_FORBIDDEN'))
@@ -1392,10 +1393,10 @@ test('A06: missing target title is null, never undefined', async (t) => {
 
 // ------------------------------------------------------------------ A08 whitelist
 test('A08: cross-workspace whitelist uses realpath/case/separator rules for list/send/create', async (t) => {
-  const aliasCwd = hasAlias ? WS2_ALIAS : WS2.toUpperCase()
+  const aliasCwd = hasAlias ? WS2_ALIAS : caseAlias(WS2)
   const h = makeHarness(t, {
     localEnabled: true,
-    settings: { allowWorkspaces: [WS1.toUpperCase(), WS2] },
+    settings: { allowWorkspaces: [caseAlias(WS1), WS2] },
     agents: [
       { id: 'session-a', cwd: WS1, title: 'Caller' },
       { id: 'session-ws2', cwd: aliasCwd, title: 'In WS2' },

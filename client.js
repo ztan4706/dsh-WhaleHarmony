@@ -138,7 +138,7 @@ window.__ModuleLoader__.load({
     /** 空值统一写成「—」，面板里不留空白 */
     const text = (v) => (v == null || v === '' ? '—' : String(v))
     const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? v + '%' : '—')
-    // 只留能认出是哪个会话的长度：session-d3d8a873
+    // 只留能认出是哪个会话的长度：session-00000001
     const shortSession = (v) => {
       if (!v) return '—'
       const s = String(v)

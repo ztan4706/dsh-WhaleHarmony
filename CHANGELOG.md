@@ -2,6 +2,22 @@
 
 All notable changes to dsh-WhaleHarmony are documented here. The project was previously named `dsh-peer`; this changelog starts with the first public release, 1.0.0.
 
+## 1.0.1 — 2026-12-28
+
+Documentation and metadata patch; no runtime behavior change.
+
+### Changed
+
+- `engines.dsh` corrected to `>=0.4.0-rc.1 <0.5.0`. It covers DSH 0.4.0-rc.1 (the host it was tested on), the 0.4.0 final release and the 0.4.x line; DSH 0.5.0 and later need an `engines` update. The older range (`>=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1`) was inherited from older releases of the previously named dsh-peer and did not match what this release was built and tested for.
+- README: added a Simplified Chinese translation (`README.zh-CN.md`) with a language switcher; fixed the DSH requirement row, whose `||` characters were splitting the Markdown table; the DSH range text now matches `engines.dsh`.
+- README: the GitHub release `.tgz` is packed for `dsh plugin add` / `pnpm` (no `package/` top-level directory, so `npm install <tgz>` does not accept it); noted in Install.
+- README / this file: `/message` `topicId` validation wording now matches the code — non-string, empty after trim, or over 128 characters → `400 E_TOPIC_BAD`; any other string that is not a known topic → `404 E_TOPIC_UNKNOWN`.
+
+### Fixed
+
+- `client.js`: a comment example containing a real short session-id prefix was replaced with a synthetic one (`session-00000001`); comment only, no behavior change.
+- `tests/local.mjs`: case-insensitive workspace-path aliases are now built only on Windows (`process.platform === 'win32'`). On case-sensitive filesystems (Linux/macOS), where `WS1.toUpperCase()` is a different, non-existent directory, the old fixture made two tests fail (31/33); with the fix the suite passes 33/33 on every platform. No product code changed.
+
 ## 1.0.0 — 2026-12-28
 
 The first public release of **dsh-WhaleHarmony**. Project renamed to WhaleHarmony; the package name is `dsh-whaleharmony`, the repository is `ztan4706/dsh-WhaleHarmony`, the plugin export name is `dsh-whaleharmony`, the client module loader id is `dsh-whaleharmony`, and the fresh-install `cordis.patch.yml` entry uses `id: dsh-whaleharmony` / `name: dsh-whaleharmony`. The panel API prefix moved to `/api/dsh-whaleharmony` (server registration, client fetches and tests updated).
@@ -17,7 +33,7 @@ The first public release of **dsh-WhaleHarmony**. Project renamed to WhaleHarmon
 - New `topics.js` module: topic id generation/validation, whole-document shape validation, pure lookup/update helpers and error-code constants (Node built-ins only).
 - `topics.json` in `$DSH_HOME/storages/dsh-peer/topics.json` with `{ version: 1, topics: { "topic-<uuid>": { peer, localSessionId, workspace, createdAt, updatedAt, closedAt } } }`; file lock + temp file + atomic rename; corrupt JSON is backed up as `topics.json.corrupt-<ts>` and the table starts empty; limit of 500 entries including closed ones (`E_TOPIC_LIMIT`, no eviction).
 - `GET /hello`: `features.topics: true`; `/hello.peer` is `dsh-whaleharmony` (protocol stays 2).
-- `POST /message`: optional `topicId` (trimmed, non-empty, ≤128 characters). `route` + `topicId` → `400 E_ROUTE_AMBIGUOUS`. Topic validation runs before dedupe and rate limiting and never falls back to link/pin: format `400 E_TOPIC_BAD` → unknown `404 E_TOPIC_UNKNOWN` → closed `410 E_TOPIC_CLOSED` → `from` is not the topic's peer `403 E_TOPIC_FORBIDDEN` → archived target `409 E_TOPIC_TARGET_ARCHIVED` or otherwise invalid target `403 E_TOPIC_FORBIDDEN`. Failures write one `route-rejected` audit row only: no seen entry, no quota, no inbox item, no delivery. Success returns `route: { source: "topic", target }` and records `routeSource: "topic"`, `resolvedSession`.
+- `POST /message`: optional `topicId` (trimmed, non-empty, ≤128 characters). `route` + `topicId` → `400 E_ROUTE_AMBIGUOUS`. Topic validation runs before dedupe and rate limiting and never falls back to link/pin: non-string / empty / over-128 `400 E_TOPIC_BAD` → unknown `404 E_TOPIC_UNKNOWN` → closed `410 E_TOPIC_CLOSED` → `from` is not the topic's peer `403 E_TOPIC_FORBIDDEN` → archived target `409 E_TOPIC_TARGET_ARCHIVED` or otherwise invalid target `403 E_TOPIC_FORBIDDEN`. Failures write one `route-rejected` audit row only: no seen entry, no quota, no inbox item, no delivery. Success returns `route: { source: "topic", target }` and records `routeSource: "topic"`, `resolvedSession`.
 - `peer_send.topicId`: the message and outbox entry carry the value; retries keep the same message id. Before any POST the sender checks `/hello.features.topics === true`: explicitly unsupported → local `E_TOPIC_UNSUPPORTED` with zero POSTs; offline/unknown → outbox (with `topicId`), and every retry re-checks `/hello`; a peer that turns out old gets a dead letter with `phase: "topic-unsupported"` and is never sent bare or downgraded.
 - A topic owner forwards its ticket with `topicEcho: true` (added by `peer_send` when the topic is bound locally): the receiving peer does not own that topic and delivers the message through its normal route, keeping the `topicId` in the inbox item and injected prompt so its agent can reply with it. A plain unknown `topicId` is still `404 E_TOPIC_UNKNOWN`.
 - Incoming messages with a `topicId` are injected with the fixed guide `Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务，可新开 chain / hop=1，不必沿用原 chain。` — no hop+1 / limit advice. Messages without `topicId` keep the previous guide text (the internal-channel wording was replaced with "a shared directory or handoff document").
@@ -36,7 +52,7 @@ The first public release of **dsh-WhaleHarmony**. Project renamed to WhaleHarmon
 
 - Tool names (`peer_send`, `peer_list`, `peer_pin`, `peer_link`, `peer_discover`, `peer_inbox`, `peer_set_defaults`, `peer_local`), `settings.links` / pin semantics, the data directory `$DSH_HOME/storages/dsh-peer/*`, the message marker `<!-- dsh-peer:<id> -->`, and the discovery/protocol keys `dshPeer` are kept. Protocol is still 2.
 - The same-host `peer_local` relay header now says `via WhaleHarmony`; its structure is unchanged. `/hello.peer` is `dsh-whaleharmony`.
-- Supported DSH range: `>=0.2.2-rc.1 <0.3.0 || 0.4.0-alpha.1 || 0.4.0-rc.1` — this release supports DSH 0.4.0-rc.1. It does not cover the future 0.4.0 final or 0.3.x: **the next host version needs an `engines` update**.
+- Supported DSH range: `>=0.4.0-rc.1 <0.5.0` — covers DSH 0.4.0-rc.1, the 0.4.0 final release and the 0.4.x line; DSH 0.5.0 and later need an `engines` update. (Corrected in 1.0.1; 1.0.0 shipped the inherited range.)
 
 ### Changed
 
