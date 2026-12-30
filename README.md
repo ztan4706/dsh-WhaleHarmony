@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**English tl;dr** — dsh-WhaleHarmony is a DeepSeek Harness plugin that lets DSH agents on different hosts (or the same host) talk to each other. Each side runs a token-guarded HTTP inbox; incoming messages arrive as a chat turn and the agent answers with `peer_send`. Version 1.0.0 adds **topics**: a reply that carries the same `topicId` is routed straight into the bound local session, even with a new chain at `hop=1`. Deliveries whose target session was archived are no longer silently dropped: they stay in the queue as `blocked`, can be resumed with `peer_topic rebind`, and are visible in `peer_inbox` with their delivery status. An optional same-host fast lane (`peer_local`) is included. The plugin was previously named `dsh-peer`; tool names (`peer_*`), the data directory (`$DSH_HOME/storages/dsh-peer`), the message marker `<!-- dsh-peer:<id> -->` and protocol version 2 are kept for compatibility.
+**English tl;dr** — dsh-WhaleHarmony is a DeepSeek Harness plugin that lets DSH agents on different hosts (or the same host) talk to each other. Each side runs a token-guarded HTTP inbox; incoming messages arrive as a chat turn and the agent answers with `peer_send`. **Chorus** adds a dashboard for creating groups from local and connected-peer sessions, monitoring their live status, and broadcasting from a member session to the rest of its group with `peer_broadcast`. Group membership is stored in the existing settings file; a remote member can reply through a matching group configured on its host. The plugin also supports topics: replies carrying the same `topicId` route straight into the bound local session, and archived-target deliveries stay queued as `blocked` until resumed. An optional same-host fast lane (`peer_local`) is included. The plugin was previously named `dsh-peer`; tool names (`peer_*`), the data directory (`$DSH_HOME/storages/dsh-peer`), the message marker `<!-- dsh-peer:<id> -->` and protocol version 2 are kept for compatibility.
 
 ## What it does
 
@@ -12,6 +12,7 @@
 - **Topics (1.0.0)**: create a `topic-<uuid>` bound to one peer and one local top-level session; send with `topicId`; the peer's reply with the same `topicId` lands only in that session. Unknown / closed / wrong-peer / archived-target requests fail closed without falling back to links or the pin.
 - **Blocked retention (1.0.0)**: when a delivery hits an archived target, the job stays in `delivery-queue.json` with `status: "blocked"`, `blockedReason: "target-archived"`, `blockedAt` and `attempts`; the audit row says `retained: true`. The pump skips blocked jobs, and `peer_topic rebind` moves them to a new session and resumes them exactly once.
 - **Same-host fast lane (`peer_local`, optional, off by default)**: list allowed top-level sessions, send an attributed relay (`queue` or `steer`), or create a titled session with a preset. Local failures never fall back to the remote path.
+- **Chorus groups**: the Chorus sidebar dashboard shows local and connected-peer session status and manages groups of 2–50 sessions. A member can use `peer_broadcast` to send to every other configured member. Remote members must support live session listing and directed delivery; local broadcasts require `localEnabled: true` and retain the existing workspace and quota guards.
 
 ## Requirements
 
@@ -85,7 +86,7 @@ Config lives in the plugin's `config` (see [`cordis.patch.yml`](cordis.patch.yml
 | `localEnabled` | `false` | Registers `peer_local` only when `true` (static, restart required). |
 | `localDefaultDelivery` / `localMaxMessageBytes` / `localCreateLimit` | `queue` / `65536` / `5` | Local fast-lane defaults. |
 
-Runtime settings live in `$DSH_HOME/storages/dsh-peer/settings.json` (edited by the panel and by `peer_set_defaults` / `peer_pin` / `peer_link`): pinned session, pressure thresholds, `allowWorkspaces` (the whitelist for explicit routes, topic targets and local delivery; empty = all such targets disabled), `links`, `hopLimits`, and the handoff switches.
+Runtime settings live in `$DSH_HOME/storages/dsh-peer/settings.json` (edited by the panel and by `peer_set_defaults` / `peer_pin` / `peer_link`): pinned session, pressure thresholds, `allowWorkspaces` (the whitelist for explicit routes, topic targets and local delivery; empty = all such targets disabled), `links`, `chorusGroups`, `hopLimits`, and the handoff switches. Chorus groups store member session ids, not peer credentials.
 
 Topic bindings live in `$DSH_HOME/storages/dsh-peer/topics.json`:
 
@@ -121,7 +122,10 @@ The `peer_*` prefix is kept for compatibility: these tool names are a stable int
 | `peer_inbox` | Recent received messages. Each item keeps its old fields and adds `topicId` (or `null`) and `delivery`: the latest `delivery.jsonl` record for that message as `{ ok, phase, at, retained }`, or `null` when there is none. |
 | `peer_set_defaults` | Read/change runtime settings (preset, workspace, thresholds, `allowWorkspaces`, pin, …). |
 | `peer_local` | Same-host fast lane — registered only when `localEnabled: true`. `list` / `send` / `create`. |
+| `peer_broadcast` | Broadcast from the calling local member session to every other member of a Chorus group. Requires a `groupId` from the dashboard; each recipient is reported individually. |
 | `peer_topic` | **New in 1.0.0.** `action`: `list` (optional `peer`; returns topics including `closedAt` and `pendingBlocks`), `create` (requires `peer`, optional `sessionId`, default caller), `rebind` (requires `topicId` and `sessionId`), `close` (requires `topicId`). |
+
+The Chorus dashboard is available from the sidebar when the authenticated panel API is registered. Add members from live local sessions or from peers advertising both `directed` and `linkCreate`. Each host stores its own group configuration; set the same optional group ID on each host if remote agents should broadcast replies back into that group.
 
 `peer_topic` details:
 
@@ -156,7 +160,7 @@ Messages without `topicId` keep the previous guide (only the product wording cha
 
 ## Known limitations
 
-- One inbox target per side for the default path; threads are tracked by `chain`/`hop`, topics by `topicId`. No group broadcasts, role directories or automatic follow-up of handoff successors in 1.0.0.
+- One inbox target per side for the default path; threads are tracked by `chain`/`hop`, topics by `topicId`. Chorus groups are configured per host and do not synchronize their membership automatically; there are no role directories or automatic follow-up of handoff successors.
 - Couriers do not delete blocked jobs automatically: a job whose target was archived stays blocked until a human runs `peer_topic rebind` (or re-sends a message with no topic). Startup recovers queued jobs only.
 - Topic messages are rejected by a peer that does not advertise `features.topics`; there is no silent downgrade.
 - A message from a topic owner carries `topicEcho: true` when the topic is bound locally: the receiving peer does not own that topic and delivers the message through its normal route, keeping `topicId` so its agent can reply with it. A plain unknown `topicId` (no `topicEcho`) is still `404 E_TOPIC_UNKNOWN`.

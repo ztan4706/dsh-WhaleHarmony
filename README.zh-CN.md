@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**中文简介** — dsh-WhaleHarmony 是一个 DeepSeek Harness（DSH）插件，让不同主机上（或同一台主机上）的 DSH agent 可以互相通信。每一端都跑一个令牌保护的 HTTP 收件箱；收到的消息会作为一条对话回合进入本地会话，agent 用 `peer_send` 回信。1.0.0 增加了 **topic（主题路由）**：带同一个 `topicId` 的回执会直接投递到绑定的本地会话，即便新开 chain、`hop=1` 也一样。目标会话已归档的投递不再被静默丢弃：它们在队列里以 `blocked` 状态保留，可以用 `peer_topic rebind` 改绑并恢复，在 `peer_inbox` 里也能看到投递状态。另含可选的同宿主快车道（`peer_local`）。插件原名 `dsh-peer`；为了兼容，工具名（`peer_*`）、数据目录（`$DSH_HOME/storages/dsh-peer`）、消息标记 `<!-- dsh-peer:<id> -->` 以及协议版本 2 都保留不变。
+**中文简介** — dsh-WhaleHarmony 是一个 DeepSeek Harness（DSH）插件，让不同主机上（或同一台主机上）的 DSH agent 可以互相通信。每一端都跑一个令牌保护的 HTTP 收件箱；收到的消息会作为一条对话回合进入本地会话，agent 用 `peer_send` 回信。新增的 **Chorus** 提供会话分组面板，可查看本机和已连接对端的会话状态；组内会话可用 `peer_broadcast` 向其余成员广播。群组配置保存在现有设置文件中；远端成员若要回复，也需要在自己的主机配置对应群组。Topic（主题路由）会把相同 `topicId` 的回执投到绑定的会话；已归档目标的投递会以 `blocked` 保留。另含可选的同宿主快车道（`peer_local`）。插件原名 `dsh-peer`；为了兼容，工具名（`peer_*`）、数据目录（`$DSH_HOME/storages/dsh-peer`）、消息标记 `<!-- dsh-peer:<id> -->` 以及协议版本 2 都保留不变。
 
 ## 能做什么
 
@@ -12,6 +12,7 @@
 - **Topic（1.0.0）**：创建一个 `topic-<uuid>`，绑定一个对端和本地一个顶层会话；发送时带上 `topicId`，对端用同一个 `topicId` 回执就只落到那个会话。未知 / 已关闭 / 对端不符 / 目标已归档的请求一律 fail closed，绝不回落到 link 或 pin。
 - **blocked 保留（1.0.0）**：投递遇到已归档目标时，任务留在 `delivery-queue.json` 里，带 `status: "blocked"`、`blockedReason: "target-archived"`、`blockedAt` 与 `attempts`；审计行记 `retained: true`。pump 会跳过 blocked 任务，`peer_topic rebind` 可以把它们改绑到新会话并恰好恢复投递一次。
 - **同宿主快车道（`peer_local`，可选，默认关闭）**：列出允许的顶层会话、发送带归属的本地转达（`queue` 或 `steer`），或按指定 preset 创建一个带标题的会话。本地失败绝不回落到远程路径。
+- **Chorus 群组**：侧边栏面板可查看本机和对端会话状态，并创建包含 2–50 个会话的群组。群成员可用 `peer_broadcast` 发消息给其他成员；远端成员需支持会话列表与定向投递，本机广播需要 `localEnabled: true`，且仍遵守既有工作区和配额限制。
 
 ## 运行环境（Requirements）
 
@@ -85,7 +86,7 @@ profile 的 `cordis.patch.yml` 条目 id 必须与包的 bundle id 一致（`dsh
 | `localEnabled` | `false` | 仅当 `true` 时注册 `peer_local`（静态，需重启）。 |
 | `localDefaultDelivery` / `localMaxMessageBytes` / `localCreateLimit` | `queue` / `65536` / `5` | 本地快车道默认值。 |
 
-运行时设置存在 `$DSH_HOME/storages/dsh-peer/settings.json`（由面板与 `peer_set_defaults` / `peer_pin` / `peer_link` 修改）：钉住的会话、压力阈值、`allowWorkspaces`（显式路由、topic 目标和本地投递的白名单；留空 = 这些目标全部禁用）、`links`、`hopLimits` 以及换棒开关。
+运行时设置存在 `$DSH_HOME/storages/dsh-peer/settings.json`（由面板与 `peer_set_defaults` / `peer_pin` / `peer_link` 修改）：钉住的会话、压力阈值、`allowWorkspaces`（显式路由、topic 目标和本地投递的白名单；留空 = 这些目标全部禁用）、`links`、`chorusGroups`、`hopLimits` 以及换棒开关。Chorus 只存成员会话 id，不存对端凭据。
 
 Topic 绑定存在 `$DSH_HOME/storages/dsh-peer/topics.json`：
 
@@ -121,7 +122,10 @@ Topic 绑定存在 `$DSH_HOME/storages/dsh-peer/topics.json`：
 | `peer_inbox` | 最近收到的消息。每条保留旧字段，并新增 `topicId`（或 `null`）和 `delivery`：该消息在 `delivery.jsonl` 的最新一条记录，形如 `{ ok, phase, at, retained }`；没有则为 `null`。 |
 | `peer_set_defaults` | 读/改运行时设置（preset、workspace、阈值、`allowWorkspaces`、pin 等）。 |
 | `peer_local` | 同宿主快车道——仅在 `localEnabled: true` 时注册。`list` / `send` / `create`。 |
+| `peer_broadcast` | 从调用者所在的本机群成员会话向 Chorus 群组的其他成员广播。需要面板中的 `groupId`；每个收件人都会单独返回投递结果。 |
 | `peer_topic` | **1.0.0 新增。** `action`：`list`（可选 `peer`；返回 topic 列表，含 `closedAt` 与 `pendingBlocks`）、`create`（需要 `peer`，可选 `sessionId`，默认调用方）、`rebind`（需要 `topicId` 与 `sessionId`）、`close`（需要 `topicId`）。 |
+
+认证后的面板 API 可用时，侧边栏会显示 Chorus。可添加本机活跃会话，或添加同时声明 `directed` 和 `linkCreate` 的对端会话。每台主机独立保存群组配置；如果远端 agent 需要在群里回复，请在每台主机创建群组时填写相同的可选群组 ID。
 
 `peer_topic` 细节：
 
@@ -156,7 +160,7 @@ Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务�
 
 ## 已知限制
 
-- 默认路径每端只有一个收件箱目标；线程用 `chain`/`hop` 跟踪，topic 用 `topicId`。1.0.0 不做群播、角色目录或自动跟随换棒后继。
+- 默认路径每端只有一个收件箱目标；线程用 `chain`/`hop` 跟踪，topic 用 `topicId`。Chorus 群组按主机分别配置，不会自动同步成员；没有角色目录或自动跟随换棒后继。
 - 投递器不会自动删除 blocked 任务：目标被归档的任务会一直 blocked，直到人工 `peer_topic rebind`（或者重发一条不带 topic 的消息）。启动时只恢复 queued 任务。
 - 不声明 `features.topics` 的对端会拒绝 topic 消息；没有静默降级。
 - topic 拥有方发出的消息在 topic 绑定于本地时带 `topicEcho: true`：接收方不拥有该 topic，按普通路由投递并保留 `topicId`，让它的 agent 能带着它回复。普通未知 `topicId`（没有 `topicEcho`）仍返回 `404 E_TOPIC_UNKNOWN`。

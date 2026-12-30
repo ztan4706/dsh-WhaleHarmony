@@ -133,6 +133,24 @@ window.__ModuleLoader__.load({
       [data-peer-link-badge]{font-size:10.5px;padding:1px 6px;border-radius:6px;
         background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));
         color:var(--dsw-alias-label-secondary,#c9ccd1)}
+      [data-chorus-page]{display:flex;flex-direction:column;gap:14px;height:100%;min-height:0;overflow:auto;padding:14px 16px 16px}
+      [data-chorus-head],[data-chorus-actions]{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+      [data-chorus-title]{font-size:15px;font-weight:600}
+      [data-chorus-grid]{display:grid;grid-template-columns:minmax(220px,.8fr) minmax(320px,1.2fr);gap:12px;min-height:0}
+      [data-chorus-card]{display:flex;flex-direction:column;gap:9px;padding:12px;border-radius:10px;
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08))}
+      [data-chorus-group],[data-chorus-member]{display:flex;align-items:center;justify-content:space-between;gap:8px;
+        padding:8px 9px;border-radius:8px;background:var(--dsw-alias-bg-layer-1,rgba(10,12,18,.2))}
+      [data-chorus-group][data-selected]{outline:1px solid var(--dsw-alias-brand-default,#79c0ff)}
+      [data-chorus-group-name]{font-size:12px;font-weight:600}
+      [data-chorus-members]{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow:auto}
+      [data-chorus-member]{justify-content:flex-start;font-size:12px}
+      [data-chorus-member] input{accent-color:var(--dsw-alias-brand-default,#79c0ff)}
+      [data-chorus-status]{margin-left:auto;font-size:10px;color:var(--dsw-alias-label-tertiary,#9aa0a6)}
+      [data-chorus-status="busy"]{color:var(--dsw-alias-brand-default,#79c0ff)}
+      [data-chorus-status="offline"],[data-chorus-status="missing"]{color:#e08b79}
+      @media(max-width:700px){[data-chorus-grid]{grid-template-columns:1fr}}
     `
 
     /** 空值统一写成「—」，面板里不留空白 */
@@ -837,6 +855,245 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ChorusIcon(props) {
+      const size = props && typeof props.size === 'number' ? props.size : 16
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('circle', { cx: 8, cy: 3, r: 1.6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }),
+        h('circle', { cx: 3, cy: 12, r: 1.6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }),
+        h('circle', { cx: 13, cy: 12, r: 1.6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }),
+        h('path', { d: 'M7.2 4.5 3.8 10.5M8.8 4.5l3.4 6M4.7 12h6.6', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }),
+      )
+    }
+
+    function ChorusPage() {
+      const [data, setData] = React.useState(null)
+      const [selectedId, setSelectedId] = React.useState('')
+      const [groupId, setGroupId] = React.useState('')
+      const [name, setName] = React.useState('')
+      const [members, setMembers] = React.useState([])
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState('')
+      const [error, setError] = React.useState('')
+
+      const load = React.useCallback(async () => {
+        try {
+          const next = await jget('/chorus')
+          setData(next)
+          setError('')
+          return next
+        } catch (e) {
+          setError(String((e && e.message) || e))
+          return null
+        }
+      }, [])
+
+      React.useEffect(() => {
+        void load()
+        const timer = setInterval(() => void load(), POLL_MS)
+        return () => clearInterval(timer)
+      }, [load])
+
+      const groups = data && Array.isArray(data.groups) ? data.groups : []
+      const selectedGroup = groups.find((group) => group.id === selectedId) || null
+      const options = [
+        ...((data && data.local) || []).map((session) => ({ ...session, key: 'local::' + session.id, peer: '' })),
+        ...((data && data.peers) || []).flatMap((peer) =>
+          (peer.sessions || []).map((session) => ({
+            ...session,
+            kind: 'peer',
+            peer: peer.name,
+            key: 'peer:' + peer.name + ':' + session.id,
+            status: session.busy ? 'busy' : 'idle',
+            unavailable: !peer.directed,
+          })),
+        ),
+      ]
+      const choiceOptions = [
+        ...options,
+        ...(selectedGroup
+          ? selectedGroup.members
+              .filter((member) => !options.some((option) => option.key === `${member.kind}:${member.peer || ''}:${member.sessionId}`))
+              .map((member) => ({
+                ...member,
+                id: member.sessionId,
+                key: `${member.kind}:${member.peer || ''}:${member.sessionId}`,
+                unavailable: false,
+              }))
+          : []),
+      ]
+
+      const openGroup = (group) => {
+        setSelectedId(group ? group.id : '')
+        setGroupId(group ? group.id : '')
+        setName(group ? group.name : '')
+        setMembers(
+          group
+            ? group.members.map((member) => `${member.kind}:${member.peer || ''}:${member.sessionId}`)
+            : [],
+        )
+        setMessage('')
+      }
+
+      const toggleMember = (key) =>
+        setMembers((current) => (current.includes(key) ? current.filter((value) => value !== key) : [...current, key]))
+
+      const save = async () => {
+        const chosen = members
+          .map((key) => options.find((option) => `${option.kind}:${option.peer || ''}:${option.id}` === key) ||
+            selectedGroup?.members.find((member) => `${member.kind}:${member.peer || ''}:${member.sessionId}` === key))
+          .filter(Boolean)
+        setBusy(true)
+        setError('')
+        setMessage('')
+        try {
+          const result = await jpost('/chorus/groups', {
+            action: selectedId ? 'update' : 'create',
+            ...(!selectedId && groupId.trim() ? { groupId: groupId.trim() } : {}),
+            ...(selectedId ? { groupId: selectedId } : {}),
+            name,
+            members: chosen.map((member) => ({
+              kind: member.kind,
+              ...(member.kind === 'peer' ? { peer: member.peer } : {}),
+              sessionId: member.sessionId || member.id,
+            })),
+          })
+          setSelectedId(result.group.id)
+          setGroupId(result.group.id)
+          setMessage('Group saved.')
+          await load()
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const remove = async () => {
+        if (!selectedId) return
+        setBusy(true)
+        setError('')
+        try {
+          await jpost('/chorus/groups', { action: 'delete', groupId: selectedId })
+          openGroup(null)
+          setMessage('Group deleted.')
+          await load()
+        } catch (e) {
+          setError(String((e && e.message) || e))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const statusLabel = (status) => ({ idle: 'Ready', busy: 'Working', offline: 'Offline', missing: 'Unavailable' }[status] || status)
+
+      return h(
+        'div',
+        { 'data-chorus-page': '' },
+        h(
+          'div',
+          { 'data-chorus-head': '' },
+          h('span', { 'data-chorus-title': '' }, 'Chorus'),
+          h('button', { 'data-peer-btn': '', disabled: busy, onClick: () => void load() }, 'Refresh'),
+          h('span', { 'data-peer-note': '' }, 'Session groups and live status across this host and connected peers.'),
+        ),
+        error ? h('div', { 'data-peer-msg': '' }, error) : null,
+        h(
+          'div',
+          { 'data-chorus-grid': '' },
+          h(
+            'section',
+            { 'data-chorus-card': '' },
+            h('span', { 'data-peer-h': '' }, `GROUPS (${groups.length})`),
+            groups.length
+              ? groups.map((group) =>
+                  h(
+                    'button',
+                    {
+                      key: group.id,
+                      type: 'button',
+                      'data-chorus-group': '',
+                      'data-selected': selectedId === group.id ? '' : undefined,
+                      onClick: () => openGroup(group),
+                    },
+                    h('span', { 'data-chorus-group-name': '' }, group.name),
+                    h('span', { 'data-peer-note': '' }, `${group.members.length} sessions`),
+                  ),
+                )
+              : h('div', { 'data-peer-note': '' }, 'No groups yet. Create one by selecting at least two sessions.'),
+            h('button', { 'data-peer-btn': '', disabled: busy, onClick: () => openGroup(null) }, '＋ New group'),
+            h('span', { 'data-peer-note': '' }, 'Group ID: ' + (selectedGroup ? selectedGroup.id : 'created when saved')),
+          ),
+          h(
+            'section',
+            { 'data-chorus-card': '' },
+            h('span', { 'data-peer-h': '' }, selectedId ? 'EDIT GROUP' : 'CREATE GROUP'),
+            h('input', {
+              'data-peer-input': '',
+              value: name,
+              maxLength: 64,
+              placeholder: 'Group name',
+              disabled: busy,
+              onChange: (event) => setName(event.target.value),
+            }),
+            h('input', {
+              'data-peer-input': '',
+              value: groupId,
+              maxLength: 128,
+              placeholder: selectedId ? 'Group ID' : 'Shared group ID (optional)',
+              disabled: busy || Boolean(selectedId),
+              onChange: (event) => setGroupId(event.target.value),
+            }),
+            h('span', { 'data-peer-h': '' }, 'CHOOSE MEMBERS'),
+            h(
+              'div',
+              { 'data-chorus-members': '' },
+              choiceOptions.map((option) => {
+                const key = `${option.kind}:${option.peer || ''}:${option.id}`
+                const label = option.kind === 'peer' ? `${option.peer} · ${option.title || option.short}` : option.title || option.short
+                return h(
+                  'label',
+                  { key, 'data-chorus-member': '' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: members.includes(key),
+                    disabled: busy || option.unavailable,
+                    onChange: () => toggleMember(key),
+                  }),
+                  h('span', null, label),
+                  h('span', { 'data-chorus-status': option.status }, statusLabel(option.status)),
+                )
+              }),
+            ),
+            h(
+              'div',
+              { 'data-chorus-actions': '' },
+              h('button', { 'data-peer-btn': '', disabled: busy || !name.trim() || members.length < 2, onClick: () => void save() }, busy ? 'Saving…' : 'Save group'),
+              selectedId ? h('button', { 'data-peer-btn': '', disabled: busy, onClick: () => void remove() }, 'Delete') : null,
+            ),
+            h('span', { 'data-peer-note': '' }, 'Use peer_broadcast with this group ID from a member session to message every other member. Local sends require localEnabled: true.'),
+            message ? h('div', { 'data-peer-msg': '' }, message) : null,
+          ),
+        ),
+        groups.map((group) =>
+          h(
+            'section',
+            { key: 'status-' + group.id, 'data-chorus-card': '' },
+            h('span', { 'data-peer-h': '' }, `${group.name} · SESSION STATUS`),
+            group.members.map((member) =>
+              h(
+                'div',
+                { key: `${member.kind}:${member.peer || ''}:${member.sessionId}`, 'data-chorus-member': '' },
+                h('span', null, `${member.kind === 'peer' ? member.peer + ' · ' : ''}${member.title}`),
+                h('span', { 'data-chorus-status': member.status }, statusLabel(member.status)),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
     /**
      * 左边本端会话、右边对端会话，两边各挑一个就连起来。
      * 右侧停在「新建一个」是默认语义：对面没为这一格建过会话，就在这里现建；
@@ -1170,6 +1427,13 @@ window.__ModuleLoader__.load({
         )
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-whaleharmony-links', order: 30, label: '链接' }, LinkIcon),
+        )
+
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: 'dsh-whaleharmony-chorus' }, ChorusPage),
+        )
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-whaleharmony-chorus', order: 31, label: 'Chorus' }, ChorusIcon),
         )
       },
     }

@@ -876,6 +876,25 @@ export function apply(ctx, config = {}) {
     })
   }
 
+  function chorusGroups() {
+    const groups = Array.isArray(settings.chorusGroups) ? settings.chorusGroups : []
+    return groups
+      .filter((group) => group && typeof group.id === 'string' && typeof group.name === 'string' && Array.isArray(group.members))
+      .map((group) => ({
+        id: group.id,
+        name: group.name,
+        createdAt: String(group.createdAt || ''),
+        updatedAt: String(group.updatedAt || ''),
+        members: group.members
+          .filter((member) => member && ['local', 'peer'].includes(member.kind) && typeof member.sessionId === 'string')
+          .map((member) => ({
+            kind: member.kind,
+            ...(member.kind === 'peer' ? { peer: String(member.peer || '') } : {}),
+            sessionId: member.sessionId,
+          })),
+      }))
+  }
+
   const peerConfigOf = (name) => peers.find((p) => String(p?.name) === String(name)) || null
 
   /** 对同端发一个带令牌的请求；不看 HTTP 细节，调用方只看 ok / body。 */
@@ -2990,6 +3009,94 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register(
     {
+      name: 'peer_broadcast',
+      description:
+        'Broadcast a message from your current local session to every other live member of a configured Chorus group. ' +
+        'Groups include local sessions and sessions on connected peers; remote delivery is directed to the selected session, while local delivery requires localEnabled: true. ' +
+        'A recipient can reply by using peer_broadcast with the same groupId when that group is configured on its host.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['groupId', 'text'],
+        properties: {
+          groupId: { type: 'string', description: 'Chorus group id shown in the Chorus dashboard.' },
+          text: { type: 'string', description: 'Message delivered to all other group members, at most 24k characters.' },
+          intent: {
+            type: 'string',
+            enum: ['note', 'question', 'handoff'],
+            description: 'How recipients should treat the message. Defaults to note.',
+          },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      },
+      isConcurrencySafe: () => false,
+      async execute(args = {}, exec = {}) {
+        const groupId = typeof args.groupId === 'string' ? args.groupId.trim() : ''
+        const text = typeof args.text === 'string' ? args.text.trim() : ''
+        const intent = ['note', 'question', 'handoff'].includes(args.intent) ? args.intent : 'note'
+        if (!groupId || groupId.length > 128) throw new Error('E_CHORUS_BAD_ARGS: groupId must be a non-empty group id')
+        if (!text || text.length > 24000) throw new Error('E_CHORUS_BAD_ARGS: text must contain 1 to 24000 characters')
+
+        maybeReloadSettings('chorus-broadcast')
+        const group = chorusGroups().find((item) => item.id === groupId)
+        if (!group) throw new Error('E_CHORUS_GROUP_NOT_FOUND: no Chorus group with that id')
+        const callerId = String(exec?.agent?.session?.header?.id ?? exec?.agent?.session?.id ?? '').trim()
+        if (!callerId || !group.members.some((member) => member.kind === 'local' && member.sessionId === callerId)) {
+          throw new Error('E_CHORUS_NOT_MEMBER: only a local member session can broadcast to this group')
+        }
+
+        await probePeers()
+        const message = `[Chorus: ${group.name}]\n${text}\n\nTo reply to this group, use peer_broadcast with groupId "${group.id}".`
+        const recipients = group.members.filter(
+          (member) => !(member.kind === 'local' && member.sessionId === callerId),
+        )
+        const results = await Promise.all(
+          recipients.map(async (member) => {
+            const target = member.kind === 'local'
+              ? { kind: 'local', sessionId: member.sessionId }
+              : { kind: 'peer', peer: member.peer, sessionId: member.sessionId }
+            try {
+              if (member.kind === 'local') {
+                if (!localConfig.localEnabled) {
+                  throw new Error('E_CHORUS_LOCAL_DISABLED: set localEnabled to true to broadcast to local sessions')
+                }
+                const result = await localTransport.execute(
+                  { action: 'send', session_id: member.sessionId, message, intent, delivery: 'queue' },
+                  exec,
+                )
+                return { target, ok: true, queued: Boolean(result?.queued), id: result?.id ?? null }
+              }
+              const info = peerInfo.get(member.peer)
+              if (info?.features?.directed !== true) {
+                throw new Error(`E_CHORUS_DIRECTED_UNSUPPORTED: ${member.peer} does not advertise directed delivery`)
+              }
+              const result = await sendTo(member.peer, message, intent, {
+                fromSession: callerId,
+                route: { session: member.sessionId },
+              })
+              return { target, ok: true, queued: Boolean(result?.queued), id: result?.id ?? null }
+            } catch (err) {
+              return { target, ok: false, error: String(err?.message ?? err) }
+            }
+          }),
+        )
+        return {
+          ok: results.every((result) => result.ok),
+          group: { id: group.id, name: group.name },
+          delivered: results.filter((result) => result.ok).length,
+          failed: results.filter((result) => !result.ok).length,
+          results,
+        }
+      },
+    },
+    {},
+  )
+
+  ctx.tools.register(
+    {
       name: 'peer_send',
       description:
         'Send a message to another DSH agent on the same network running the dsh-whaleharmony plugin. The peer agent receives it as a chat message in its inbox session and starts a turn, so it can reply with peer_send. Use peer_list first when unsure which peers exist. Pass topicId to route the message through a topic binding (the peer must advertise features.topics); replies with the same topicId start a fresh chain at hop=1.',
@@ -3777,6 +3884,169 @@ export function apply(ctx, config = {}) {
           hopLimits: settings.hopLimits && typeof settings.hopLimits === 'object' ? { ...settings.hopLimits } : {},
           lastHandoff: readLastHandoff(),
           settings: { ...settings },
+        })
+      }
+
+      if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus') {
+        maybeReloadSettings('chorus-dashboard')
+        const peerRows = await probePeers()
+        const remotes = await Promise.all(
+          peerRows.map(async (peer) => {
+            if (!peer.online || peer.remoteFeatures?.linkCreate !== true) {
+              return { name: peer.name, online: peer.online, directed: peer.remoteFeatures?.directed === true, sessions: [], error: peer.online ? 'Peer does not expose live sessions' : peer.error }
+            }
+            try {
+              const response = await peerCall(peer.name, '/sessions', { method: 'GET', headers: { accept: 'application/json' } })
+              return {
+                name: peer.name,
+                online: peer.online,
+                directed: peer.remoteFeatures?.directed === true,
+                sessions: response.ok && Array.isArray(response.body.sessions) ? response.body.sessions : [],
+                error: response.ok ? '' : response.body?.error || `HTTP ${response.status}`,
+              }
+            } catch (err) {
+              return { name: peer.name, online: peer.online, directed: peer.remoteFeatures?.directed === true, sessions: [], error: String(err?.message ?? err) }
+            }
+          }),
+        )
+        const local = localSessionRows().map((session) => ({
+          ...session,
+          kind: 'local',
+          status: session.busy ? 'busy' : 'idle',
+        }))
+        return sendJson(res, 200, {
+          ok: true,
+          self: { name: selfName },
+          local,
+          peers: remotes,
+          groups: chorusGroups().map((group) => ({
+            ...group,
+            members: group.members.map((member) => {
+              if (member.kind === 'local') {
+                const session = local.find((row) => row.id === member.sessionId)
+                return { ...member, title: session?.title || shortOf(member.sessionId), status: session ? session.status : 'offline' }
+              }
+              const peer = remotes.find((row) => row.name === member.peer)
+              const session = peer?.sessions.find((row) => String(row.id) === member.sessionId)
+              return {
+                ...member,
+                title: session?.title || shortOf(member.sessionId),
+                status: !peer?.online ? 'offline' : session ? (session.busy ? 'busy' : 'idle') : 'missing',
+              }
+            }),
+          })),
+        })
+      }
+
+      if (method === 'POST' && route === '/api/dsh-whaleharmony/chorus/groups') {
+        let body = {}
+        try {
+          body = await readJson(req)
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: String(err?.message ?? err) })
+        }
+        const action = String(body.action || '')
+        if (!['create', 'update', 'delete'].includes(action)) {
+          return sendJson(res, 400, { ok: false, error: 'action must be create, update, or delete' })
+        }
+        return await withSettings(async () => {
+          maybeReloadSettings('chorus-groups')
+          const current = chorusGroups()
+          const groupId = String(body.groupId || '').trim()
+          if (action === 'delete') {
+            if (!groupId || !current.some((group) => group.id === groupId)) {
+              return sendJson(res, 404, { ok: false, error: 'Chorus group not found' })
+            }
+            const nextGroups = current.filter((group) => group.id !== groupId)
+            const saved = saveSettings({ chorusGroups: nextGroups })
+            if (!Array.isArray(saved.chorusGroups) || saved.chorusGroups.some((group) => group.id === groupId)) {
+              return sendJson(res, 503, { ok: false, error: 'Could not save Chorus group changes' })
+            }
+            return sendJson(res, 200, { ok: true, groups: saved.chorusGroups })
+          }
+
+          const name = typeof body.name === 'string' ? body.name.trim() : ''
+          if (!name || name.length > 64) return sendJson(res, 400, { ok: false, error: 'Group name must contain 1 to 64 characters' })
+          if (action === 'create' && body.groupId !== undefined && typeof body.groupId !== 'string') {
+            return sendJson(res, 400, { ok: false, error: 'groupId must be a string when provided' })
+          }
+          const requestedId = action === 'create' && typeof body.groupId === 'string' ? body.groupId.trim() : ''
+          if (requestedId && !/^[A-Za-z0-9_-]{1,128}$/.test(requestedId)) {
+            return sendJson(res, 400, { ok: false, error: 'Group ID may contain only letters, numbers, underscores, and hyphens (up to 128 characters)' })
+          }
+          if (!Array.isArray(body.members) || body.members.length > 50) {
+            return sendJson(res, 400, { ok: false, error: 'members must be an array of at most 50 sessions' })
+          }
+          let existing = null
+          if (action === 'update') {
+            existing = current.find((group) => group.id === groupId)
+            if (!existing) return sendJson(res, 404, { ok: false, error: 'Chorus group not found' })
+          } else if (current.length >= 50) {
+            return sendJson(res, 400, { ok: false, error: 'At most 50 Chorus groups are supported' })
+          }
+          if (current.some((group) => group.id !== existing?.id && group.name.toLowerCase() === name.toLowerCase())) {
+            return sendJson(res, 400, { ok: false, error: 'A Chorus group with that name already exists' })
+          }
+          if (requestedId && current.some((group) => group.id === requestedId)) {
+            return sendJson(res, 400, { ok: false, error: 'A Chorus group with that ID already exists' })
+          }
+
+          const members = []
+          const seen = new Set()
+          const peerRows = await probePeers()
+          for (const raw of body.members) {
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !['local', 'peer'].includes(raw.kind)) {
+              return sendJson(res, 400, { ok: false, error: 'Each member must identify a local or peer session' })
+            }
+            const sessionId = String(raw.sessionId || '').trim()
+            let member = null
+            if (raw.kind === 'local') {
+              const id = resolveLocalSession(sessionId)
+              const previous = existing?.members.find((item) => item.kind === 'local' && item.sessionId === sessionId)
+              if (id) member = { kind: 'local', sessionId: id }
+              else if (previous) member = previous
+            } else {
+              const peerName = String(raw.peer || '').trim()
+              const peer = peerRows.find((row) => row.name === peerName)
+              const previous = existing?.members.find(
+                (item) => item.kind === 'peer' && item.peer === peerName && item.sessionId === sessionId,
+              )
+              if (peer?.online && peer.remoteFeatures?.directed === true && peer.remoteFeatures?.linkCreate === true) {
+                try {
+                  const response = await peerCall(peerName, '/sessions', { method: 'GET', headers: { accept: 'application/json' } })
+                  if (response.ok && response.body.sessions?.some((session) => String(session.id) === sessionId)) {
+                    member = { kind: 'peer', peer: peerName, sessionId }
+                  }
+                } catch {
+                  member = null
+                }
+              } else if (previous) {
+                member = previous
+              }
+            }
+            if (!member) return sendJson(res, 400, { ok: false, error: `Session is not currently available for group membership: ${sessionId}` })
+            const key = `${member.kind}:${member.peer || ''}:${member.sessionId}`
+            if (seen.has(key)) return sendJson(res, 400, { ok: false, error: 'Group members must be unique' })
+            seen.add(key)
+            members.push(member)
+          }
+          if (members.length < 2) return sendJson(res, 400, { ok: false, error: 'A Chorus group needs at least two sessions' })
+          const at = new Date().toISOString()
+          const group = {
+            id: existing?.id || requestedId || crypto.randomUUID(),
+            name,
+            members,
+            createdAt: existing?.createdAt || at,
+            updatedAt: at,
+          }
+          const nextGroups = existing
+            ? current.map((item) => (item.id === group.id ? group : item))
+            : [...current, group]
+          const saved = saveSettings({ chorusGroups: nextGroups })
+          if (!Array.isArray(saved.chorusGroups) || !saved.chorusGroups.some((item) => item.id === group.id && item.updatedAt === at)) {
+            return sendJson(res, 503, { ok: false, error: 'Could not save Chorus group changes' })
+          }
+          return sendJson(res, 200, { ok: true, group, groups: saved.chorusGroups })
         })
       }
 

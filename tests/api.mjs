@@ -55,20 +55,35 @@ async function freePort() {
 }
 
 /** 假对端：GET /hello 延迟 delayMs 才回，用来量 RTT 和验证「并发探」 */
-async function startFakePeer({ name, version, sessions, delayMs }) {
+async function startFakePeer({ name, version, sessions, delayMs, features = null, remoteSessions = [] }) {
+  const received = []
   const server = http.createServer((req, res) => {
-    if (req.url !== '/hello') {
-      res.writeHead(404)
-      res.end()
+    const send = (code, body) => {
+      res.writeHead(code, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.url === '/hello') {
+      setTimeout(() => send(200, { ok: true, name, version, sessions, ...(features ? { features } : {}) }), delayMs)
       return
     }
-    setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, name, version, sessions }))
-    }, delayMs)
+    if (req.url === '/sessions' && features?.linkCreate === true) {
+      send(200, { ok: true, name, sessions: remoteSessions })
+      return
+    }
+    if (req.url === '/message' && req.method === 'POST') {
+      let raw = ''
+      req.on('data', (chunk) => { raw += chunk })
+      req.on('end', () => {
+        const body = JSON.parse(raw)
+        received.push(body)
+        send(200, { ok: true, id: body.id, name })
+      })
+      return
+    }
+    send(404, { ok: false })
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
-  return { server, port: server.address().port }
+  return { server, port: server.address().port, received }
 }
 
 /** 假对端（能收 /message）：发件箱重投测试用，收到的 body 按顺序存进 received。
@@ -334,7 +349,14 @@ const mod = await import(pathToFileURL(path.join(PLUGIN_DIR, 'index.js')).href)
 const apiPort = await freePort()
 const deadPort = await freePort() // 拿完就关着：连它会立刻 ECONNREFUSED
 const a = await startFakePeer({ name: 'peer-b', version: '0.3.0', sessions: 3, delayMs: 400 })
-const b = await startFakePeer({ name: 'peer-c', version: '0.3.0', sessions: 1, delayMs: 400 })
+const b = await startFakePeer({
+  name: 'peer-c',
+  version: '0.6.0',
+  sessions: 1,
+  delayMs: 400,
+  features: { directed: true, links: true, linkCreate: true },
+  remoteSessions: [{ id: 'session-spare0001', short: 'spare0001', title: 'Remote review', preset: 'standard', busy: true, links: [] }],
+})
 let revived = null
 
 try {
@@ -516,6 +538,73 @@ try {
   assert.equal(defaults.settings.spawnReadBoot, true)
   assert.equal(defaults.settings.defaultWorkspace, WORKSPACE, '工具和面板改的是同一份')
   ok('老工具回归', JSON.stringify({ tools: [...toolDefs.keys()], peerListOnline: listed.peers[0].online }))
+
+  liveSessions.push({ id: 'session-chorus0001' })
+  const chorusState = await call('GET', '/api/dsh-whaleharmony/chorus')
+  assert.equal(chorusState.status, 200)
+  assert.deepEqual(chorusState.json.local.map((session) => session.id), ['session-old', 'session-chorus0001'])
+  assert.deepEqual(chorusState.json.groups, [])
+  const chorusRemote = chorusState.json.peers.find((peer) => peer.name === 'spare')
+  assert.equal(chorusRemote.sessions[0].id, 'session-spare0001')
+  assert.equal(chorusRemote.sessions[0].busy, true)
+  const chorusCreated = await call('POST', '/api/dsh-whaleharmony/chorus/groups', {
+    action: 'create',
+    groupId: 'chorus-shared-test',
+    name: 'review team',
+    members: [
+      { kind: 'local', sessionId: 'session-old' },
+      { kind: 'peer', peer: 'spare', sessionId: 'session-spare0001' },
+    ],
+  })
+  assert.equal(chorusCreated.status, 200, chorusCreated.raw)
+  assert.equal(chorusCreated.json.group.id, 'chorus-shared-test')
+  assert.equal(chorusCreated.json.group.members.length, 2)
+  await assert.rejects(
+    () =>
+      toolDefs.get('peer_broadcast').execute(
+        { groupId: chorusCreated.json.group.id, text: 'hello group' },
+        { agent: { session: { header: { id: 'session-not-a-member' } } } },
+      ),
+    /E_CHORUS_NOT_MEMBER/,
+  )
+  const chorusBroadcast = await toolDefs.get('peer_broadcast').execute(
+    { groupId: chorusCreated.json.group.id, text: 'review the latest draft' },
+    { agent: { session: { header: { id: 'session-old' } } } },
+  )
+  assert.equal(chorusBroadcast.ok, true)
+  assert.equal(chorusBroadcast.delivered, 1)
+  assert.equal(b.received.at(-1).route.session, 'session-spare0001')
+  assert.match(b.received.at(-1).text, /review the latest draft/)
+  const chorusUpdated = await call('POST', '/api/dsh-whaleharmony/chorus/groups', {
+    action: 'update',
+    groupId: chorusCreated.json.group.id,
+    name: 'Review group',
+    members: [
+      { kind: 'local', sessionId: 'session-old' },
+      { kind: 'local', sessionId: 'session-chorus0001' },
+    ],
+  })
+  assert.equal(chorusUpdated.status, 200, chorusUpdated.raw)
+  assert.equal(chorusUpdated.json.group.name, 'Review group')
+  const localBroadcast = await toolDefs.get('peer_broadcast').execute(
+    { groupId: chorusCreated.json.group.id, text: 'local-only message' },
+    { agent: { session: { header: { id: 'session-old' } } } },
+  )
+  assert.equal(localBroadcast.failed, 1)
+  assert.match(localBroadcast.results[0].error, /E_CHORUS_LOCAL_DISABLED/)
+  const chorusDeleted = await call('POST', '/api/dsh-whaleharmony/chorus/groups', {
+    action: 'delete',
+    groupId: chorusCreated.json.group.id,
+  })
+  assert.equal(chorusDeleted.status, 200, chorusDeleted.raw)
+  const chorusTooSmall = await call('POST', '/api/dsh-whaleharmony/chorus/groups', {
+    action: 'create',
+    name: 'solo',
+    members: [{ kind: 'local', sessionId: 'session-old' }],
+  })
+  assert.equal(chorusTooSmall.status, 400)
+  liveSessions.pop()
+  ok('Chorus dashboard: live session state + persisted group CRUD + minimum membership')
 
   // ---------------------------------------------------------------- B 块
   const HANDOFFS = path.join(TMP, 'storages', 'dsh-peer', 'handoffs.jsonl')
