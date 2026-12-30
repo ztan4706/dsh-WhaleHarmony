@@ -390,6 +390,7 @@ try {
     minRunIntervalMs: 50,
     hopLimits: {},
     links: [],
+    chorusGroups: [],
     allowWorkspaces: [],
   })
   assert.equal(d.lastHandoff, null)
@@ -491,7 +492,11 @@ try {
   assert.equal(hb.name, 'host-a')
   assert.equal(hb.version, pkg.version)
   assert.equal(hb.protocol, 2, '0.5.0：protocol 2')
-  assert.deepEqual(hb.features, { directed: true, links: true, linkCreate: true, topics: true }, '/hello 必须带 features（1.0.0 增 topics）')
+  assert.deepEqual(
+    hb.features,
+    { directed: true, links: true, linkCreate: true, topics: true, chorus: true },
+    '/hello 必须带 features（1.0.0 增 topics；1.1.0 增 chorus）',
+  )
   assert.equal(hb.sessions, liveSessions.length)
   // 面板对表要的三项：端口 / 启动时刻 / 钉住的会话
   assert.ok(Number.isFinite(hb.port), '/hello 要带 port')

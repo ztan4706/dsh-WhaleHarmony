@@ -1,8 +1,8 @@
 {
   "name": "dsh-whaleharmony",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
-  "description": "Cross-host agent-to-agent messaging for DeepSeek Harness: a token-guarded HTTP inbox per side, topic-routed replies, retained blocked deliveries, hop limits and automatic context handoff.",
+  "description": "Cross-host agent-to-agent messaging for DeepSeek Harness: a token-guarded HTTP inbox per side, topic-routed replies, Chorus groups and broadcast, retained blocked deliveries, hop limits and automatic context handoff.",
   "author": "ztan4706",
   "license": "MIT",
   "repository": {
@@ -34,6 +34,7 @@
     "local-transport.js",
     "workspace-compat.js",
     "topics.js",
+    "chorus.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -47,7 +48,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "test": "node tests/api.mjs && node tests/local.mjs && node tests/topics.mjs"
+    "test": "node tests/api.mjs && node tests/local.mjs && node tests/topics.mjs && node tests/chorus.mjs"
   },
   "engines": {
     "node": ">=22",

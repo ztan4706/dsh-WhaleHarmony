@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**中文简介** — dsh-WhaleHarmony 是一个 DeepSeek Harness（DSH）插件，让不同主机上（或同一台主机上）的 DSH agent 可以互相通信。每一端都跑一个令牌保护的 HTTP 收件箱；收到的消息会作为一条对话回合进入本地会话，agent 用 `peer_send` 回信。1.0.0 增加了 **topic（主题路由）**：带同一个 `topicId` 的回执会直接投递到绑定的本地会话，即便新开 chain、`hop=1` 也一样。目标会话已归档的投递不再被静默丢弃：它们在队列里以 `blocked` 状态保留，可以用 `peer_topic rebind` 改绑并恢复，在 `peer_inbox` 里也能看到投递状态。另含可选的同宿主快车道（`peer_local`）。插件原名 `dsh-peer`；为了兼容，工具名（`peer_*`）、数据目录（`$DSH_HOME/storages/dsh-peer`）、消息标记 `<!-- dsh-peer:<id> -->` 以及协议版本 2 都保留不变。
+**中文简介** — dsh-WhaleHarmony 是一个 DeepSeek Harness（DSH）插件，让不同主机上（或同一台主机上）的 DSH agent 可以互相通信。每一端都跑一个令牌保护的 HTTP 收件箱；收到的消息会作为一条对话回合进入本地会话，agent 用 `peer_send` 回信。1.0.0 增加了 **topic（主题路由）**：带同一个 `topicId` 的回执会直接投递到绑定的本地会话，即便新开 chain、`hop=1` 也一样。目标会话已归档的投递不再被静默丢弃：它们在队列里以 `blocked` 状态保留，可以用 `peer_topic rebind` 改绑并恢复，在 `peer_inbox` 里也能看到投递状态。另含可选的同宿主快车道（`peer_local`）。1.1.0 增加 **Chorus 群组**：每台主机本地维护群表，群成员会话可用 `peer_broadcast` 向其余成员广播，群消息带结构化 `groupId`。插件原名 `dsh-peer`；为了兼容，工具名（`peer_*`）、数据目录（`$DSH_HOME/storages/dsh-peer`）、消息标记 `<!-- dsh-peer:<id> -->` 以及协议版本 2 都保留不变。
 
 ## 能做什么
 
@@ -12,6 +12,7 @@
 - **Topic（1.0.0）**：创建一个 `topic-<uuid>`，绑定一个对端和本地一个顶层会话；发送时带上 `topicId`，对端用同一个 `topicId` 回执就只落到那个会话。未知 / 已关闭 / 对端不符 / 目标已归档的请求一律 fail closed，绝不回落到 link 或 pin。
 - **blocked 保留（1.0.0）**：投递遇到已归档目标时，任务留在 `delivery-queue.json` 里，带 `status: "blocked"`、`blockedReason: "target-archived"`、`blockedAt` 与 `attempts`；审计行记 `retained: true`。pump 会跳过 blocked 任务，`peer_topic rebind` 可以把它们改绑到新会话并恰好恢复投递一次。
 - **同宿主快车道（`peer_local`，可选，默认关闭）**：列出允许的顶层会话、发送带归属的本地转达（`queue` 或 `steer`），或按指定 preset 创建一个带标题的会话。本地失败绝不回落到远程路径。
+- **Chorus 群组（1.1.0，后端阶段）**：每台主机在 `settings.json` 维护本地群表（`chorusGroups`，2–50 成员、最多 50 群），并通过面板 API 提供群创建/更新/删除。`peer_broadcast` 从本机成员会话向群内其他成员逐个发送，逐收件人报 `delivered` / `queued` / `blocked` / `failed`。远端成员必须声明 `features.chorus`；两端都要配置同一个 group id 与对应成员。入站群消息只接受已配置群的对端成员发到本端成员会话，绝不自动重播。阶段 1 不含 Dashboard UI。
 
 ## 运行环境（Requirements）
 
@@ -85,7 +86,7 @@ profile 的 `cordis.patch.yml` 条目 id 必须与包的 bundle id 一致（`dsh
 | `localEnabled` | `false` | 仅当 `true` 时注册 `peer_local`（静态，需重启）。 |
 | `localDefaultDelivery` / `localMaxMessageBytes` / `localCreateLimit` | `queue` / `65536` / `5` | 本地快车道默认值。 |
 
-运行时设置存在 `$DSH_HOME/storages/dsh-peer/settings.json`（由面板与 `peer_set_defaults` / `peer_pin` / `peer_link` 修改）：钉住的会话、压力阈值、`allowWorkspaces`（显式路由、topic 目标和本地投递的白名单；留空 = 这些目标全部禁用）、`links`、`hopLimits` 以及换棒开关。
+运行时设置存在 `$DSH_HOME/storages/dsh-peer/settings.json`（由面板与 `peer_set_defaults` / `peer_pin` / `peer_link` 修改）：钉住的会话、压力阈值、`allowWorkspaces`（显式路由、topic 目标和本地投递的白名单；留空 = 这些目标全部禁用）、`links`、`chorusGroups`、`hopLimits` 以及换棒开关。Chorus 群记录只存成员会话 id（与 peer 名），不存 token；群名去掉控制字符，且同端不区分大小写唯一；本版群记录不含 `createdBy`。
 
 Topic 绑定存在 `$DSH_HOME/storages/dsh-peer/topics.json`：
 
@@ -118,9 +119,10 @@ Topic 绑定存在 `$DSH_HOME/storages/dsh-peer/topics.json`：
 | `peer_pin` | 钉住/取消钉住默认收件箱会话。 |
 | `peer_link` | 管理 1:1 链接（`list` / `create` / `remove`）。 |
 | `peer_discover` | 端口 45912 上的 UDP 发现。 |
-| `peer_inbox` | 最近收到的消息。每条保留旧字段，并新增 `topicId`（或 `null`）和 `delivery`：该消息在 `delivery.jsonl` 的最新一条记录，形如 `{ ok, phase, at, retained }`；没有则为 `null`。 |
+| `peer_inbox` | 最近收到的消息。每条保留旧字段，并新增 `topicId`（或 `null`）、`groupId`（或 `null`）和 `delivery`：该消息在 `delivery.jsonl` 的最新一条记录，形如 `{ ok, phase, at, retained }`；没有则为 `null`。 |
 | `peer_set_defaults` | 读/改运行时设置（preset、workspace、阈值、`allowWorkspaces`、pin 等）。 |
 | `peer_local` | 同宿主快车道——仅在 `localEnabled: true` 时注册。`list` / `send` / `create`。 |
+| `peer_broadcast` | **1.1.0 新增。** 从调用者所在的本机成员会话向已配置 Chorus 群组的其他成员广播。参数：`groupId`、`text`，可选 `intent`（`note` / `question` / `handoff`）和可选 `broadcastId`（幂等键）。逐收件人返回 `delivered` / `queued` / `blocked` / `failed`；只有全部 delivered 时 `complete` 为 true。`queued` 不算已送达，部分失败不报全成功。本机收件人需要 `localEnabled: true`。 |
 | `peer_topic` | **1.0.0 新增。** `action`：`list`（可选 `peer`；返回 topic 列表，含 `closedAt` 与 `pendingBlocks`）、`create`（需要 `peer`，可选 `sessionId`，默认调用方）、`rebind`（需要 `topicId` 与 `sessionId`）、`close`（需要 `topicId`）。 |
 
 `peer_topic` 细节：
@@ -141,9 +143,11 @@ Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务�
 
 ## 协议概要
 
-`GET /hello`、`POST /message`、`GET /messages`、`GET /sessions`、`POST /link`；protocol 仍是 **2**。`/hello.features` 现在是 `{ directed, links, linkCreate, topics: true }`。`/message` 接受可选 `topicId`（trim 后非空、≤128 字符）。带 `topicId` 时，校验在去重/限流之前执行，绝不回落到 link/pin：非 string / 空 / 超 128 字符 `400 E_TOPIC_BAD` → 未知 `404 E_TOPIC_UNKNOWN` → 已关闭 `410 E_TOPIC_CLOSED` → `from` 不是绑定对端 `403 E_TOPIC_FORBIDDEN` → 目标已归档 `409 E_TOPIC_TARGET_ARCHIVED` / 其他非法 `403 E_TOPIC_FORBIDDEN`。失败只写一条 `route-rejected` 审计行——不写 seen、不占配额、不落 inbox、不投递。成功返回 `route: { source: "topic", target }` 并记录 `routeSource: "topic"`。
+`GET /hello`、`POST /message`、`GET /messages`、`GET /sessions`、`POST /link`；protocol 仍是 **2**。`/hello.features` 现在是 `{ directed, links, linkCreate, topics: true, chorus: true }`。`/message` 接受可选 `topicId`（trim 后非空、≤128 字符）和可选 `groupId`（同样的 `[A-Za-z0-9_-]{1,128}` id 格式）。带 `topicId` 时，校验在去重/限流之前执行，绝不回落到 link/pin：非 string / 空 / 超 128 字符 `400 E_TOPIC_BAD` → 未知 `404 E_TOPIC_UNKNOWN` → 已关闭 `410 E_TOPIC_CLOSED` → `from` 不是绑定对端 `403 E_TOPIC_FORBIDDEN` → 目标已归档 `409 E_TOPIC_TARGET_ARCHIVED` / 其他非法 `403 E_TOPIC_FORBIDDEN`。失败只写一条 `route-rejected` 审计行——不写 seen、不占配额、不落 inbox、不投递。成功返回 `route: { source: "topic", target }` 并记录 `routeSource: "topic"`。
 
 `route` 与 `topicId` 同时给会被 `400 E_ROUTE_AMBIGUOUS` 拒绝。完整协议见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。
+
+带 `groupId` 时，接收端要求本端配了同 id 群、发送者（`from`＋`fromSession`）是该群的一个对端成员、`route.session` 是该群的一个本端成员；1.1.0 不允许 `groupId` 与 `topicId` 组合。群校验同样在去重/限流之前执行，绝不回落 link/pin。入站群消息在 inbox 与投递审计中保留 `groupId`，且不会自动重播。
 
 ## 安全
 
@@ -152,11 +156,12 @@ Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务�
 - 监听默认 `0.0.0.0`；不需要局域网访问就设 `host: 127.0.0.1` 或加防火墙。
 - 消息以明文落盘（`inbox.jsonl`、`delivery.jsonl`、`delivery-queue.json`、`outbox.jsonl`）。不要用它传输机密。
 - topic id 是随机的，不是鉴权：鉴权靠 token。topic 只接受 `from` 等于绑定对端、绑定会话是 `allowWorkspaces` 内活着的顶层会话、且 topic 未关闭时的消息。被拒的请求绝不回落到别的会话。
+- `groupId` 也不是鉴权：鉴权靠 token。群消息只接受已配置群的对端成员发到同一本地群的本地成员会话。两端都必须显式配置群；群成员绝不由发现/探测自动加入或自动同步。群广播不自动回复、不自动重播。
 - 安全漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。
 
 ## 已知限制
 
-- 默认路径每端只有一个收件箱目标；线程用 `chain`/`hop` 跟踪，topic 用 `topicId`。1.0.0 不做群播、角色目录或自动跟随换棒后继。
+- 默认路径每端只有一个收件箱目标；线程用 `chain`/`hop` 跟踪，topic 用 `topicId`。Chorus 群按主机本地维护、不同步成员；1.1.0 只有后端（无 Dashboard/客户端 UI），不组合 `groupId` 与 `topicId`，不存 `createdBy`，仍不做角色目录或自动跟随换棒后继。
 - 投递器不会自动删除 blocked 任务：目标被归档的任务会一直 blocked，直到人工 `peer_topic rebind`（或者重发一条不带 topic 的消息）。启动时只恢复 queued 任务。
 - 不声明 `features.topics` 的对端会拒绝 topic 消息；没有静默降级。
 - topic 拥有方发出的消息在 topic 绑定于本地时带 `topicEcho: true`：接收方不拥有该 topic，按普通路由投递并保留 `topicId`，让它的 agent 能带着它回复。普通未知 `topicId`（没有 `topicEcho`）仍返回 `404 E_TOPIC_UNKNOWN`。
@@ -168,7 +173,7 @@ Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务�
 
 - 工具名、`settings.links` / pin 语义、`peer_local` 的目标协议、数据目录 `$DSH_HOME/storages/dsh-peer/*`、消息标记 `<!-- dsh-peer:<id> -->`、发现键（`dshPeer: "ping"/"pong"`）都与 0.11.0 相同。`/hello.peer` 与本地转达措辞现在写 `WhaleHarmony`；旧对端不依赖它们。
 - 面板 API 前缀从 `/api/dsh-peer` 迁移到 `/api/dsh-whaleharmony`；client 与测试同步更新（无外部调用方）。
-- 新字段都是新增式的：`inbox` 条目可能带 `topicId`；`delivery.jsonl` 行可能带 `topicId` 与 `retained`；`delivery-queue.json` 任务可能带 `topicId`、`status: "blocked"`、`blockedReason`、`blockedAt`、`attempts`；`/hello.features` 增加 `topics`；`/message` 接受 `topicId`（以及 `topicEcho`）。没有 `status` 的旧队列条目按 queued 对待，旧交付行原样不动。
+- 新字段都是新增式的：`inbox` 条目可能带 `topicId` 与 `groupId`；`delivery.jsonl` 行可能带 `topicId`、`groupId` 与 `retained`；`delivery-queue.json` 任务可能带 `topicId`、`groupId`、`status: "blocked"`、`blockedReason`、`blockedAt`、`attempts`；`/hello.features` 增加 `topics` 与 `chorus`；`/message` 接受 `topicId`（以及 `topicEcho`）与 `groupId`。没有 `status` 的旧队列条目按 queued 对待，旧交付行原样不动。
 - 支持的 DSH 范围：`>=0.4.0-rc.1 <0.5.0` — 覆盖 0.4.0 线（含 0.4.0 正式版）到 0.4.x；0.5.0 及以后需要更新 `engines`。
 - 各版本说明见 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -178,7 +183,8 @@ Topic: <topicId>。回复：peer_send 带 topicId="<topicId>"；这是新业务�
 node tests/api.mjs      # 面板 API / HTTP 协议 / 旧能力（57 项）
 node tests/local.mjs    # 同宿主快车道（33 项）
 node tests/topics.mjs   # topic、blocked 保留、rebind、投递状态（node:test）
-npm test                # 三套都跑
+node tests/chorus.mjs   # Chorus 群组、广播、groupId 协议、离线 outbox
+npm test                # 四套都跑
 ```
 
 测试只用 Node 内置模块，会把 `DSH_HOME` 指向临时目录并在用后清理。`tests/topics.mjs` 会起带假宿主服务的真实 loopback 实例。

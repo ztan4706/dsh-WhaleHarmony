@@ -44,6 +44,21 @@ import {
   newTopicRecord,
   normalizeTopicsDoc,
 } from './topics.js'
+import {
+  CHORUS_BROADCAST_ID_MAX,
+  CHORUS_ERRORS,
+  CHORUS_GROUP_MAX,
+  CHORUS_MEMBERS_MAX,
+  CHORUS_MEMBERS_MIN,
+  chorusError,
+  chorusMessage,
+  cleanGroupName,
+  deriveBroadcastMessageId,
+  isValidGroupId,
+  memberKey,
+  sanitizeChorusGroups,
+  validBroadcastId,
+} from './chorus.js'
 
 export const name = 'dsh-whaleharmony'
 // webServer 是设置面板那几条 /api/dsh-whaleharmony 路由的宿主（见文件末尾「面板 API」）。
@@ -390,6 +405,9 @@ export function apply(ctx, config = {}) {
     // 0.5.0：1:1 链接表。一条链接＝一个对端 + 一个本地会话（+ 可选的对端会话提示）。
     // [{ id, peer, local, remoteHint?, ownerHost, createdAt }]
     links: [],
+    // 1.1.0 Chorus：本机维护的群表。每台主机的 chorusGroups 独立，不自动同步。
+    // [{ id, name, createdAt, updatedAt, members:[{kind:'local'|'peer', peer?, sessionId}] }]
+    chorusGroups: [],
     // 0.5.0：定向投递的工作区白名单。空＝禁止任何定向（默认关闭）。
     allowWorkspaces: [],
   }
@@ -874,6 +892,107 @@ export function apply(ctx, config = {}) {
           .map((l) => ({ id: l.id, peer: l.peer, remoteHint: l.remoteHint || null, remoteLabel: l.remoteLabel || null })),
       }
     })
+  }
+
+  // ---------------------------------------------------------------- 1.1.0 Chorus groups
+  function chorusGroups() {
+    return sanitizeChorusGroups(settings.chorusGroups, CHORUS_GROUP_MAX)
+  }
+
+  function inspectChorusLocalMember(raw) {
+    const id = resolveLocalSession(raw)
+    if (!id) return { ok: false, reason: 'not a live local session' }
+    const info = inspectTopicTarget(id)
+    if (!info.ok) return { ok: false, reason: info.reason || 'not an eligible session' }
+    return { ok: true, sessionId: id, workspace: info.workspace }
+  }
+
+  async function validateChorusMembers(rawMembers, existingGroup) {
+    if (!Array.isArray(rawMembers)) {
+      return { ok: false, status: 400, code: CHORUS_ERRORS.BAD_GROUP, message: 'members must be an array' }
+    }
+    if (rawMembers.length < CHORUS_MEMBERS_MIN || rawMembers.length > CHORUS_MEMBERS_MAX) {
+      return {
+        ok: false,
+        status: 400,
+        code: CHORUS_ERRORS.LIMIT,
+        message: `a Chorus group needs ${CHORUS_MEMBERS_MIN}-${CHORUS_MEMBERS_MAX} members`,
+      }
+    }
+    let peerRows = null
+    const sessionCache = new Map()
+    const members = []
+    const seen = new Set()
+    for (const raw of rawMembers) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !['local', 'peer'].includes(raw.kind)) {
+        return { ok: false, status: 400, code: CHORUS_ERRORS.BAD_GROUP, message: 'each member must be a local or peer session' }
+      }
+      const sessionIdRaw = typeof raw.sessionId === 'string' ? raw.sessionId.trim() : ''
+      if (!sessionIdRaw || sessionIdRaw.length > 256) {
+        return { ok: false, status: 400, code: CHORUS_ERRORS.BAD_GROUP, message: 'member sessionId must be a non-empty string' }
+      }
+      let member = null
+      if (raw.kind === 'local') {
+        const info = inspectChorusLocalMember(sessionIdRaw)
+        if (info.ok) {
+          member = { kind: 'local', sessionId: info.sessionId }
+        } else {
+          const previous = (existingGroup?.members || []).find(
+            (m) => m.kind === 'local' && (m.sessionId === sessionIdRaw || shortOf(m.sessionId) === sessionIdRaw),
+          )
+          if (previous) member = previous
+        }
+      } else {
+        const peerName = typeof raw.peer === 'string' ? raw.peer.trim() : ''
+        if (!peerName || peerName.length > 128) {
+          return { ok: false, status: 400, code: CHORUS_ERRORS.BAD_GROUP, message: 'peer members need a peer name' }
+        }
+        const previous = (existingGroup?.members || []).find(
+          (m) => m.kind === 'peer' && m.peer === peerName && m.sessionId === sessionIdRaw,
+        )
+        if (!peerRows) peerRows = await probePeers()
+        const peer = peerRows.find((row) => row.name === peerName)
+        const usable =
+          peer?.online &&
+          peer.remoteFeatures?.chorus === true &&
+          peer.remoteFeatures?.directed === true
+        if (usable) {
+          let sessions = sessionCache.get(peerName)
+          if (!sessions) {
+            try {
+              const response = await peerCall(peerName, '/sessions', {
+                method: 'GET',
+                headers: { accept: 'application/json' },
+              })
+              sessions = response.ok && Array.isArray(response.body.sessions) ? response.body.sessions : []
+            } catch {
+              sessions = []
+            }
+            sessionCache.set(peerName, sessions)
+          }
+          if (sessions.some((session) => String(session.id) === sessionIdRaw)) {
+            member = { kind: 'peer', peer: peerName, sessionId: sessionIdRaw }
+          }
+        } else if (previous) {
+          member = previous
+        }
+      }
+      if (!member) {
+        return {
+          ok: false,
+          status: 400,
+          code: CHORUS_ERRORS.BAD_GROUP,
+          message: `Session is not currently available for group membership: ${sessionIdRaw}`,
+        }
+      }
+      const key = memberKey(member)
+      if (seen.has(key)) {
+        return { ok: false, status: 400, code: CHORUS_ERRORS.BAD_GROUP, message: 'Group members must be unique' }
+      }
+      seen.add(key)
+      members.push(member)
+    }
+    return { ok: true, members }
   }
 
   const peerConfigOf = (name) => peers.find((p) => String(p?.name) === String(name)) || null
@@ -1639,6 +1758,7 @@ export function apply(ctx, config = {}) {
             ownerHost: typeof job.ownerHost === 'string' ? job.ownerHost : null,
           }
           if (typeof job.topicId === 'string' && job.topicId) entry.topicId = job.topicId
+          if (typeof job.groupId === 'string' && job.groupId) entry.groupId = job.groupId
           // Legacy entries have no status: they are queued. Only "blocked" is ever
           // written explicitly; blocked jobs are loaded but never retried on startup.
           if (job.status === 'blocked') {
@@ -1726,6 +1846,7 @@ export function apply(ctx, config = {}) {
           waitedMs: Date.now() - started,
           retained: true,
           ...(job.topicId ? { topicId: job.topicId } : {}),
+          ...(job.groupId ? { groupId: job.groupId } : {}),
         })
         noteDelivery(job, false, started)
         return 'blocked'
@@ -1735,6 +1856,7 @@ export function apply(ctx, config = {}) {
         error: message,
         waitedMs: Date.now() - started,
         ...(job.topicId ? { topicId: job.topicId } : {}),
+        ...(job.groupId ? { groupId: job.groupId } : {}),
       })
       ok = false
     }
@@ -1776,6 +1898,7 @@ export function apply(ctx, config = {}) {
         ),
       degraded: job.degraded === true,
       ...(job.topicId ? { topicId: job.topicId } : {}),
+      ...(job.groupId ? { groupId: job.groupId } : {}),
     }
   }
 
@@ -1871,6 +1994,7 @@ export function apply(ctx, config = {}) {
           phase: 'no-delivery',
           result: r && (r.code || r.id || 'unknown'),
           ...(job.topicId ? { topicId: job.topicId } : {}),
+          ...(job.groupId ? { groupId: job.groupId } : {}),
         })
         return false
       }
@@ -1899,6 +2023,7 @@ export function apply(ctx, config = {}) {
       phase: 'retry-timeout',
       waitedMs: Date.now() - started,
       ...(job.topicId ? { topicId: job.topicId } : {}),
+      ...(job.groupId ? { groupId: job.groupId } : {}),
     })
     return false
   }
@@ -1921,7 +2046,11 @@ export function apply(ctx, config = {}) {
         } catch (err) {
           // 队列泵不能被单条消息弄死：记一笔，继续下一条。
           warn(`[dsh-whaleharmony] 投递队列出异常，跳过这条：${err.message}`)
-          recordDelivery(job.id, false, { phase: 'pump-exception', error: String(err.message) })
+          recordDelivery(job.id, false, {
+            phase: 'pump-exception',
+            error: String(err.message),
+            ...(job.groupId ? { groupId: job.groupId } : {}),
+          })
           outcome = 'done'
         }
         if (outcome === 'blocked') {
@@ -1957,6 +2086,7 @@ export function apply(ctx, config = {}) {
       degraded: audit.degraded === true,
     }
     if (audit.topicId) job.topicId = String(audit.topicId)
+    if (audit.groupId) job.groupId = String(audit.groupId)
     queue.push(job)
     saveQueue()
     void pump()
@@ -2071,6 +2201,7 @@ export function apply(ctx, config = {}) {
           ...(msg.route ? { route: msg.route } : {}),
           ...(msg.topicId ? { topicId: msg.topicId } : {}),
           ...(msg.topicEcho === true ? { topicEcho: true } : {}),
+          ...(msg.groupId ? { groupId: msg.groupId } : {}),
         }),
         signal: AbortSignal.timeout(15000),
       })
@@ -2080,9 +2211,23 @@ export function apply(ctx, config = {}) {
     }
     const body = await res.json().catch(() => ({}))
     if (res.status >= 500 || res.status === 429) {
-      return { ok: false, retry: true, error: `HTTP ${res.status} ${body.error ?? ''}`.trim() }
+      return {
+        ok: false,
+        retry: true,
+        error: `HTTP ${res.status} ${body.error ?? ''}`.trim(),
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : null,
+      }
     }
-    if (!body.ok) return { ok: false, retry: false, error: `HTTP ${res.status} ${body.error ?? ''}`.trim() }
+    if (!body.ok) {
+      return {
+        ok: false,
+        retry: false,
+        error: `HTTP ${res.status} ${body.error ?? ''}`.trim(),
+        status: res.status,
+        code: typeof body.code === 'string' ? body.code : null,
+      }
+    }
     return { ok: true, body }
   }
 
@@ -2106,6 +2251,36 @@ export function apply(ctx, config = {}) {
         if ((failStreak.get(entry.to) || 0) >= 3) {
           i += 1
           continue
+        }
+        // 1.1.0 Chorus: group messages are only sent to peers that still advertise
+        // chorus+directed. Unknown keeps waiting; an old peer gets a dead letter.
+        if (entry.groupId) {
+          const cap = await probeChorusCapability(entry.to)
+          if (cap.state === 'unsupported') {
+            recordDeadLetter({ ...entry, phase: 'chorus-unsupported' }, `Peer ${entry.to} does not support Chorus`)
+            outbox.splice(i, 1)
+            dirty = true
+            processed += 1
+            if (processed % 20 === 0) {
+              saveOutbox()
+              dirty = false
+            }
+            continue
+          }
+          if (cap.state === 'unknown') {
+            entry.attempts = Number(entry.attempts || 0) + 1
+            entry.lastError = cap.error || 'capability unknown'
+            entry.lastAttemptAt = iso()
+            failStreak.set(entry.to, (failStreak.get(entry.to) || 0) + 1)
+            i += 1
+            dirty = true
+            processed += 1
+            if (processed % 20 === 0) {
+              saveOutbox()
+              dirty = false
+            }
+            continue
+          }
         }
         // 1.0.0: re-check topic capability before every retry. A peer that turns out to
         // be old gets a dead letter (phase "topic-unsupported"); it is never sent bare
@@ -2384,7 +2559,7 @@ export function apply(ctx, config = {}) {
           // 0.5.0：protocol 2 起支持 route（定向投递）与 links；features 让对端知道能力，
           // Capabilities are negotiated up front instead of being guessed after a failure.
           protocol: 2,
-          features: { directed: true, links: true, linkCreate: true, topics: true },
+          features: { directed: true, links: true, linkCreate: true, topics: true, chorus: true },
           sessions: ctx.sessions.list().length,
           inbox: inbox.length,
           outbox: outbox.length,
@@ -2409,7 +2584,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           name: selfName,
           version: PLUGIN_VERSION,
-          features: { directed: true, links: true, linkCreate: true },
+          features: { directed: true, links: true, linkCreate: true, chorus: true },
           sessions: localSessionRows().map((s) => ({
             id: s.id,
             short: s.short,
@@ -2500,6 +2675,9 @@ export function apply(ctx, config = {}) {
         const topicValue = body.topicId
         const topicGiven = topicValue !== undefined && topicValue !== null
         const routeGiven = body.route !== undefined && body.route !== null
+        const groupValue = body.groupId
+        const groupGiven = groupValue !== undefined && groupValue !== null
+        let chorusGroupId = null
         // A topic owner forwards its ticket with topicEcho:true (peer_send does this when
         // the topic is bound on this side). The receiving peer does not own that topic:
         // it delivers the message normally but keeps the topicId so its agent can reply
@@ -2514,8 +2692,54 @@ export function apply(ctx, config = {}) {
             topicId: auditTopicId,
             fromSession: fromSession || null,
             workspace: null,
+            ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
           })
           return reply(status, { ok: false, code, error: String(message) })
+        }
+        if (groupGiven) {
+          if (typeof groupValue !== 'string') {
+            return rejectMessage(400, CHORUS_ERRORS.BAD_GROUP, 'groupId must be a string')
+          }
+          const gid = groupValue.trim()
+          if (!isValidGroupId(gid)) {
+            return rejectMessage(
+              400,
+              CHORUS_ERRORS.BAD_GROUP,
+              'groupId must be 1-128 letters, numbers, underscores, or hyphens',
+            )
+          }
+          chorusGroupId = gid
+        }
+        if (chorusGroupId) {
+          if (topicGiven) {
+            return rejectMessage(400, CHORUS_ERRORS.BAD_GROUP, 'groupId and topicId cannot be combined')
+          }
+          maybeReloadSettings('chorus-message')
+          const group = chorusGroups().find((item) => item.id === chorusGroupId)
+          if (!group) return rejectMessage(404, CHORUS_ERRORS.GROUP_NOT_FOUND, 'Chorus group not found')
+          if (!fromSession) {
+            return rejectMessage(403, CHORUS_ERRORS.FORBIDDEN, 'group messages require fromSession')
+          }
+          const senderMember = group.members.some(
+            (m) => m.kind === 'peer' && String(m.peer) === from && String(m.sessionId) === fromSession,
+          )
+          if (!senderMember) {
+            return rejectMessage(403, CHORUS_ERRORS.FORBIDDEN, 'sender is not a member of this Chorus group')
+          }
+          const routeSession =
+            body.route && typeof body.route === 'object' && typeof body.route.session === 'string'
+              ? body.route.session.trim()
+              : ''
+          if (!routeSession) {
+            return rejectMessage(400, CHORUS_ERRORS.BAD_GROUP, 'group messages require route.session')
+          }
+          if (!group.members.some((m) => m.kind === 'local' && String(m.sessionId) === routeSession)) {
+            return rejectMessage(
+              403,
+              CHORUS_ERRORS.FORBIDDEN,
+              'target session is not a member of this Chorus group',
+            )
+          }
         }
         let topic = null
         if (topicGiven) {
@@ -2572,11 +2796,19 @@ export function apply(ctx, config = {}) {
             routeSource: 'explicit',
             fromSession: fromSession || null,
             workspace: route?.workspace || null,
+            ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
           })
           return reply(err.status || 400, { ok: false, code: err.code || 'E_ROUTE', error: String(err?.message ?? err) })
         }
         let target = routed ? routed.target : null
         let routeSource = routed ? 'explicit' : 'default'
+        if (chorusGroupId && (!routed || !routed.target || routeSource !== 'explicit')) {
+          return rejectMessage(
+            400,
+            CHORUS_ERRORS.BAD_GROUP,
+            'group message route could not be resolved to a member session',
+          )
+        }
         if (topic && !topic.echo) {
           target = { kind: 'session', sessionId: topic.record.localSessionId }
           routeSource = 'topic'
@@ -2591,10 +2823,34 @@ export function apply(ctx, config = {}) {
         // 0.4.21：去重前置——重试/回环不该消耗限流额度，也不该再起一轮。
         // id 跨重启有效（seen.json）；origin 见过就是这条消息绕回来了。
         if (originId && hasOrigin(originId)) {
-          return reply(200, { ok: true, id, intent, chain, hop, duplicate: true, reason: 'origin-seen', name: selfName, queued: false, topicId: topic ? topic.id : null })
+          return reply(200, {
+            ok: true,
+            id,
+            intent,
+            chain,
+            hop,
+            duplicate: true,
+            reason: 'origin-seen',
+            name: selfName,
+            queued: false,
+            topicId: topic ? topic.id : null,
+            ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
+          })
         }
         if (hasSeen(id)) {
-          return reply(200, { ok: true, id, intent, chain, hop, duplicate: true, reason: 'id-seen', name: selfName, queued: false, topicId: topic ? topic.id : null })
+          return reply(200, {
+            ok: true,
+            id,
+            intent,
+            chain,
+            hop,
+            duplicate: true,
+            reason: 'id-seen',
+            name: selfName,
+            queued: false,
+            topicId: topic ? topic.id : null,
+            ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
+          })
         }
 
         // 限流：同一来源每小时 maxPerHour 条，超了拒收（发送方会看到 429）
@@ -2622,6 +2878,7 @@ export function apply(ctx, config = {}) {
           hop,
           ...(originId ? { originId } : {}),
           ...(topic ? { topicId: topic.id } : {}),
+          ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
           at: iso(),
         }
         inbox.push(item)
@@ -2632,7 +2889,10 @@ export function apply(ctx, config = {}) {
             ? '（新会话：先读 `BOOT.md`，照 §0 判断冷醒还是续醒，再处理下面这条。）\n\n'
             : ''
         let framed
-        if (topic) {
+        if (chorusGroupId) {
+          const advice = `Chorus group: ${chorusGroupId}。这是群广播；不要自动转发；确需在群里回复时用 peer_broadcast 带 groupId="${chorusGroupId}"。`
+          framed = boot + `【来自 ${from} 的 peer 消息 · ${intent}】\n\n${text}\n\n${advice}\n\n${jobMarker(id)}`
+        } else if (topic) {
           // Topic messages may start a fresh chain at hop=1: no hop+1 / limit advice.
           const advice = `Topic: ${topic.id}。回复：peer_send 带 topicId="${topic.id}"；这是新业务，可新开 chain / hop=1，不必沿用原 chain。`
           framed = boot + `【来自 ${from} 的 peer 消息 · ${intent}】\n\n${text}\n\n${advice}\n\n${jobMarker(id)}`
@@ -2663,6 +2923,7 @@ export function apply(ctx, config = {}) {
           fromSession: fromSession || null,
           workspace: routed?.workspace || (topic && topic.target ? topic.target.workspace : null),
           topicId: topic ? topic.id : null,
+          groupId: chorusGroupId,
         })
         return reply(200, {
           ok: true,
@@ -2674,6 +2935,7 @@ export function apply(ctx, config = {}) {
           queued: Boolean(sent?.queued),
           route: { source: routeSource, target },
           topicId: topic ? topic.id : null,
+          ...(chorusGroupId ? { groupId: chorusGroupId } : {}),
         })
       }
 
@@ -2781,6 +3043,40 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * Chorus group messages need both a group-aware peer (features.chorus) and directed
+   * delivery (features.directed). Unknown (offline/timeout/non-2xx) is never treated as
+   * unsupported: the outbox keeps the message and re-checks before every retry.
+   */
+  async function probeChorusCapability(peerName) {
+    const p = peers.find((x) => x.name === peerName)
+    if (!p) return { state: 'unknown', error: `没有配置叫 "${peerName}" 的对端` }
+    const url = peerUrl(p)
+    if (!url) return { state: 'unknown', error: `对端 ${peerName} 没配 url` }
+    try {
+      const res = await fetch(`${url}/hello`, {
+        headers: { authorization: `Bearer ${p.token || token}` },
+        signal: AbortSignal.timeout(5000),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) return { state: 'unknown', error: `HTTP ${res.status}` }
+      const features = body?.features && typeof body.features === 'object' ? { ...body.features } : null
+      peerInfo.set(peerName, {
+        name: body?.name || peerName,
+        started: typeof body?.started === 'string' ? body.started : null,
+        pinned: typeof body?.pinned === 'string' && body.pinned ? body.pinned : null,
+        features,
+      })
+      const supported = features?.chorus === true && features?.directed === true
+      return {
+        state: supported ? 'supported' : 'unsupported',
+        error: supported ? null : 'peer does not advertise Chorus directed delivery',
+      }
+    } catch (err) {
+      return { state: 'unknown', error: String(err?.message ?? err) }
+    }
+  }
+
   async function sendTo(peerName, text, intent = 'note', extra = {}) {
     if (!peers.find((x) => x.name === peerName)) {
       throw new Error(`没有配置叫 "${peerName}" 的对端（已知：${peers.map((x) => x.name).join('、') || '空'}）`)
@@ -2791,6 +3087,13 @@ export function apply(ctx, config = {}) {
     const originId = String(extra.originId || '').trim().slice(0, 128) || id
     if (addOrigin(originId)) persistSeen()
     const topicId = extra.topicId ? String(extra.topicId) : null
+    const groupId = extra.groupId ? String(extra.groupId).trim() : null
+    if (groupId && !isValidGroupId(groupId)) {
+      throw chorusError(CHORUS_ERRORS.BAD_GROUP, 'invalid groupId')
+    }
+    if (groupId && topicId) {
+      throw chorusError(CHORUS_ERRORS.BAD_GROUP, 'groupId and topicId cannot be combined')
+    }
     // Only the side that owns the topic binding marks the ticket as an echo: the
     // recipient does not own it and must deliver the message normally while keeping
     // the topicId so its agent replies with the same ticket.
@@ -2802,7 +3105,7 @@ export function apply(ctx, config = {}) {
     let degraded = false
     if (route) {
       const info = peerInfo.get(peerName)
-      if (info && info.features?.directed !== true) {
+      if (!groupId && info && info.features?.directed !== true) {
         route = null
         degraded = true
       }
@@ -2818,7 +3121,37 @@ export function apply(ctx, config = {}) {
       ...(fromSession ? { fromSession } : {}),
       ...(route ? { route } : {}),
       ...(topicId ? { topicId } : {}),
+      ...(groupId ? { groupId } : {}),
       ...(topicOwned ? { topicEcho: true } : {}),
+    }
+    if (groupId) {
+      if (!route) throw chorusError(CHORUS_ERRORS.BAD_GROUP, 'group messages require a directed route')
+      const cap = await probeChorusCapability(peerName)
+      if (cap.state === 'unsupported') {
+        throw chorusError(CHORUS_ERRORS.UNSUPPORTED, `peer ${peerName} does not advertise Chorus directed delivery`)
+      }
+      if (cap.state === 'unknown') {
+        enqueueOutbox({
+          ...msg,
+          to: peerName,
+          at: iso(),
+          attempts: 0,
+          lastError: cap.error || 'capability unknown',
+          degraded,
+        })
+        return {
+          ok: true,
+          queued: true,
+          id,
+          chain: msg.chain,
+          hop: msg.hop,
+          name: null,
+          degraded,
+          route,
+          topicId,
+          groupId,
+        }
+      }
     }
     // 1.0.0: topic messages require features.topics === true on the peer *before* any
     // POST. Explicitly unsupported peers fail locally; an unconfirmed peer gets the
@@ -2836,20 +3169,47 @@ export function apply(ctx, config = {}) {
       }
     }
     const r = await postMessageToPeer(peerName, msg)
-    if (r.ok) return { ...r.body, id, queued: false, degraded, route: topicId ? null : route, topicId }
+    if (r.ok) {
+      return {
+        ...r.body,
+        id,
+        queued: false,
+        degraded,
+        route: topicId ? null : route,
+        topicId,
+        ...(groupId ? { groupId } : {}),
+      }
+    }
     if (r.retry) {
       // 对端现在不在线：落发件箱，peer_list 探活或定时器会按原 id 重投。
       enqueueOutbox({ ...msg, to: peerName, at: iso(), attempts: 0, lastError: r.error, degraded })
-      return { ok: true, queued: true, id, chain: msg.chain, hop: msg.hop, name: null, degraded, route: topicId ? null : route, topicId }
+      return {
+        ok: true,
+        queued: true,
+        id,
+        chain: msg.chain,
+        hop: msg.hop,
+        name: null,
+        degraded,
+        route: topicId ? null : route,
+        topicId,
+        ...(groupId ? { groupId } : {}),
+      }
     }
     recordDeadLetter({ to: peerName, ...msg }, r.error)
-    throw new Error(`对端 ${peerName} 拒绝：${r.error}`)
+    const err = new Error(`对端 ${peerName} 拒绝：${r.error}`)
+    if (r.code) err.code = r.code
+    if (Number.isFinite(r.status)) err.status = r.status
+    throw err
   }
 
   // ---------------------------------------------------------------- 0.10.0 optional same-host transport
   // Static config: localEnabled is read once at apply time. Optional host services
   // are probed per call through ctx.get; none of them is added to `inject`.
   const localConfig = normalizeLocalConfig(config, { warn: (message) => warn(message) })
+  // Kept in the outer scope: peer_broadcast is registered even when localEnabled is
+  // false (remote-only groups), and must not hit a block-scoped ReferenceError.
+  let localTransport = null
   if (localConfig.localEnabled) {
     // delivery.jsonl is shared with the remote path. Keep its existing rows and
     // field names untouched; only local rows carry transport:"local".
@@ -2871,7 +3231,7 @@ export function apply(ctx, config = {}) {
       }
     }
 
-    const localTransport = createLocalTransport({
+    localTransport = createLocalTransport({
       config: { ...config, ...localConfig, maxPerHour, maxHop },
       adapter: {
         getService: (serviceName) => {
@@ -2987,6 +3347,157 @@ export function apply(ctx, config = {}) {
       {},
     )
   }
+
+  ctx.tools.register(
+    {
+      name: 'peer_broadcast',
+      description:
+        'Broadcast a message from your current local session to every other member of a configured Chorus group. ' +
+        'Local recipients use the same-host fast lane (requires localEnabled: true); remote recipients use composed ' +
+        'point-to-point messages to their configured peer and session. Each recipient is reported separately; queued ' +
+        'is not delivered. Reuse the returned broadcastId to retry idempotently.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['groupId', 'text'],
+        properties: {
+          groupId: { type: 'string', description: 'Chorus group id shown in the Chorus group API.' },
+          text: { type: 'string', description: 'Message body, plain text, 1 to 24000 characters.' },
+          intent: {
+            type: 'string',
+            enum: ['note', 'question', 'handoff'],
+            description: 'How recipients should treat the message. Defaults to note.',
+          },
+          broadcastId: {
+            type: 'string',
+            description:
+              'Optional idempotency key (1-128 printable characters). Same broadcastId + recipient reuses the same message id; omit to start a new broadcast.',
+          },
+        },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      },
+      isConcurrencySafe: () => false,
+      async execute(args = {}, exec = {}) {
+        const groupId = typeof args.groupId === 'string' ? args.groupId.trim() : ''
+        if (!groupId || !isValidGroupId(groupId)) {
+          throw chorusError(CHORUS_ERRORS.BAD_ARGS, 'groupId must be 1-128 letters, numbers, underscores, or hyphens')
+        }
+        const text = typeof args.text === 'string' ? args.text : ''
+        if (!text.trim()) throw chorusError(CHORUS_ERRORS.BAD_ARGS, 'text must not be empty')
+        if (text.length > 24000) throw chorusError(CHORUS_ERRORS.BAD_ARGS, 'text must be at most 24000 characters')
+        const intent = ['note', 'question', 'handoff'].includes(args.intent) ? args.intent : 'note'
+        let broadcastId = crypto.randomUUID()
+        if (args.broadcastId !== undefined && args.broadcastId !== null) {
+          const clean = validBroadcastId(args.broadcastId)
+          if (!clean) {
+            throw chorusError(
+              CHORUS_ERRORS.BAD_ARGS,
+              `broadcastId must be 1-${CHORUS_BROADCAST_ID_MAX} printable characters`,
+            )
+          }
+          broadcastId = clean
+        }
+
+        maybeReloadSettings('chorus-broadcast')
+        const group = chorusGroups().find((item) => item.id === groupId)
+        if (!group) throw chorusError(CHORUS_ERRORS.GROUP_NOT_FOUND, 'no Chorus group with that id')
+        const callerId = String(exec?.agent?.session?.header?.id ?? exec?.agent?.session?.id ?? '').trim()
+        if (!callerId || !group.members.some((m) => m.kind === 'local' && m.sessionId === callerId)) {
+          throw chorusError(CHORUS_ERRORS.NOT_MEMBER, 'only a local member session can broadcast to this group')
+        }
+        const message = chorusMessage(group, text)
+        if (message.length > MAX_TEXT) {
+          throw chorusError(CHORUS_ERRORS.BAD_ARGS, `assembled Chorus message exceeds ${MAX_TEXT} characters`)
+        }
+        const recipients = group.members.filter((m) => !(m.kind === 'local' && m.sessionId === callerId))
+        if (!recipients.length) throw chorusError(CHORUS_ERRORS.BAD_ARGS, 'group has no other members')
+
+        const results = await Promise.all(
+          recipients.map(async (member) => {
+            const target =
+              member.kind === 'local'
+                ? { kind: 'local', sessionId: member.sessionId }
+                : { kind: 'peer', peer: member.peer, sessionId: member.sessionId }
+            const id = deriveBroadcastMessageId(broadcastId, member)
+            const failure = (err) => ({
+              target,
+              status: 'failed',
+              id,
+              ...(err?.code ? { code: String(err.code) } : {}),
+              error: String(err?.message ?? err),
+            })
+
+            if (member.kind === 'local') {
+              if (!localConfig.localEnabled) {
+                return {
+                  target,
+                  status: 'failed',
+                  id,
+                  code: CHORUS_ERRORS.LOCAL_DISABLED,
+                  error: 'set localEnabled to true to broadcast to local sessions',
+                }
+              }
+              if (!localTransport) return failure(new Error('local transport unavailable'))
+              try {
+                await localTransport.execute(
+                  { action: 'send', session_id: member.sessionId, message, intent, delivery: 'queue', originId: id },
+                  exec,
+                )
+                return { target, status: 'delivered', id, duplicate: false }
+              } catch (err) {
+                if (err?.code === 'E_LOCAL_ORIGIN_SEEN') {
+                  return { target, status: 'delivered', id, duplicate: true }
+                }
+                return failure(err)
+              }
+            }
+
+            try {
+              const r = await sendTo(member.peer, message, intent, {
+                fromSession: callerId,
+                route: { session: member.sessionId },
+                groupId: group.id,
+                id,
+                originId: id,
+              })
+              return {
+                target,
+                status: r?.queued ? 'queued' : 'delivered',
+                id,
+                ...(r?.duplicate === true ? { duplicate: true } : {}),
+              }
+            } catch (err) {
+              if (err?.retained === true) {
+                return {
+                  target,
+                  status: 'blocked',
+                  id,
+                  ...(err?.code ? { code: String(err.code) } : {}),
+                  error: String(err?.message ?? err),
+                }
+              }
+              return failure(err)
+            }
+          }),
+        )
+
+        const counts = { delivered: 0, queued: 0, blocked: 0, failed: 0 }
+        for (const result of results) counts[result.status] += 1
+        return {
+          ok: counts.failed === 0 && counts.blocked === 0,
+          broadcastId,
+          group: { id: group.id, name: group.name },
+          counts,
+          complete: counts.delivered === results.length,
+          results,
+        }
+      },
+    },
+    {},
+  )
 
   ctx.tools.register(
     {
@@ -3566,6 +4077,7 @@ export function apply(ctx, config = {}) {
           return {
             ...item,
             topicId: item.topicId ?? null,
+            groupId: item.groupId ?? null,
             delivery: rec
               ? {
                   ok: rec.ok === true,
@@ -3778,6 +4290,290 @@ export function apply(ctx, config = {}) {
           lastHandoff: readLastHandoff(),
           settings: { ...settings },
         })
+      }
+
+      // 1.1.0 Chorus 群与候选会话。
+      if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus') {
+        maybeReloadSettings('chorus')
+        const peerRows = await probePeers()
+        const peerOut = await Promise.all(
+          peerRows.map(async (row) => {
+            const chorus = row.online === true && row.remoteFeatures?.chorus === true
+            let sessions = []
+            let error = row.online ? null : row.error || 'offline'
+            if (chorus) {
+              try {
+                const response = await peerCall(row.name, '/sessions', {
+                  method: 'GET',
+                  headers: { accept: 'application/json' },
+                })
+                if (response.ok && Array.isArray(response.body.sessions)) {
+                  sessions = response.body.sessions
+                    .filter((session) => session && typeof session.id === 'string')
+                    .map((session) => ({
+                      id: String(session.id),
+                      short: String(session.short ?? ''),
+                      title: String(session.title ?? ''),
+                      preset: String(session.preset ?? ''),
+                      busy: session.busy === true,
+                    }))
+                } else {
+                  error = response.body?.error || `HTTP ${response.status}`
+                }
+              } catch (err) {
+                error = String(err?.message ?? err)
+              }
+            } else if (row.online) {
+              error = 'peer does not advertise chorus'
+            }
+            return {
+              name: row.name,
+              online: row.online === true,
+              chorus,
+              directed: row.remoteFeatures?.directed === true,
+              sessions,
+              ...(error ? { error } : {}),
+            }
+          }),
+        )
+        const local = localSessionRows().filter((session) => inspectChorusLocalMember(session.id).ok)
+        return sendJson(res, 200, {
+          ok: true,
+          self: { name: selfName },
+          groups: chorusGroups(),
+          local,
+          peers: peerOut,
+        })
+      }
+
+      if (method === 'POST' && route === '/api/dsh-whaleharmony/chorus/groups') {
+        let body = {}
+        try {
+          body = await readJson(req)
+        } catch (err) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: CHORUS_ERRORS.BAD_ARGS,
+            error: String(err?.message ?? err),
+          })
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return sendJson(res, 400, { ok: false, code: CHORUS_ERRORS.BAD_ARGS, error: 'body must be a JSON object' })
+        }
+        const action = String(body.action || '')
+        if (!['create', 'update', 'delete'].includes(action)) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: CHORUS_ERRORS.BAD_ARGS,
+            error: 'action must be create, update, or delete',
+          })
+        }
+        maybeReloadSettings('chorus-groups')
+        const current = chorusGroups()
+        const rawId = body.groupId
+        let requestedId = ''
+        if (action === 'create') {
+          if (rawId !== undefined && rawId !== null) {
+            if (typeof rawId !== 'string') {
+              return sendJson(res, 400, {
+                ok: false,
+                code: CHORUS_ERRORS.BAD_GROUP,
+                error: 'groupId must be a string when provided',
+              })
+            }
+            requestedId = rawId.trim()
+            if (!isValidGroupId(requestedId)) {
+              return sendJson(res, 400, {
+                ok: false,
+                code: CHORUS_ERRORS.BAD_GROUP,
+                error: 'groupId must be 1-128 letters, numbers, underscores, or hyphens',
+              })
+            }
+          }
+        } else {
+          if (typeof rawId !== 'string') {
+            return sendJson(res, 400, {
+              ok: false,
+              code: CHORUS_ERRORS.BAD_GROUP,
+              error: 'groupId is required',
+            })
+          }
+          requestedId = rawId.trim()
+          if (!isValidGroupId(requestedId)) {
+            return sendJson(res, 400, {
+              ok: false,
+              code: CHORUS_ERRORS.BAD_GROUP,
+              error: 'groupId must be 1-128 letters, numbers, underscores, or hyphens',
+            })
+          }
+        }
+
+        if (action === 'delete') {
+          if (!current.some((group) => group.id === requestedId)) {
+            return sendJson(res, 404, {
+              ok: false,
+              code: CHORUS_ERRORS.GROUP_NOT_FOUND,
+              error: 'Chorus group not found',
+            })
+          }
+          let notFound = false
+          const saved = await withSettings(async () =>
+            saveSettings((disk) => {
+              const groups = sanitizeChorusGroups(disk.chorusGroups, CHORUS_GROUP_MAX)
+              if (!groups.some((group) => group.id === requestedId)) {
+                notFound = true
+                return { chorusGroups: groups }
+              }
+              return { chorusGroups: groups.filter((group) => group.id !== requestedId) }
+            }),
+          )
+          if (notFound) {
+            return sendJson(res, 404, {
+              ok: false,
+              code: CHORUS_ERRORS.GROUP_NOT_FOUND,
+              error: 'Chorus group not found',
+            })
+          }
+          const savedGroups = sanitizeChorusGroups(saved.chorusGroups, CHORUS_GROUP_MAX)
+          if (savedGroups.some((group) => group.id === requestedId)) {
+            return sendJson(res, 503, {
+              ok: false,
+              code: 'E_CHORUS_SAVE_FAILED',
+              error: 'Could not save Chorus group changes',
+            })
+          }
+          return sendJson(res, 200, { ok: true, groups: savedGroups })
+        }
+
+        const name = cleanGroupName(body.name)
+        if (!name || name.length > 64) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: CHORUS_ERRORS.BAD_GROUP,
+            error: 'Group name must contain 1 to 64 characters after removing control characters',
+          })
+        }
+        const existing = action === 'update' ? current.find((group) => group.id === requestedId) : null
+        if (action === 'update' && !existing) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_ERRORS.GROUP_NOT_FOUND,
+            error: 'Chorus group not found',
+          })
+        }
+        if (current.some((group) => group.id !== existing?.id && group.name.toLowerCase() === name.toLowerCase())) {
+          return sendJson(res, 409, {
+            ok: false,
+            code: CHORUS_ERRORS.CONFLICT,
+            error: 'A Chorus group with that name already exists',
+          })
+        }
+        if (action === 'create' && requestedId && current.some((group) => group.id === requestedId)) {
+          return sendJson(res, 409, {
+            ok: false,
+            code: CHORUS_ERRORS.CONFLICT,
+            error: 'A Chorus group with that ID already exists',
+          })
+        }
+        if (action === 'create' && current.length >= CHORUS_GROUP_MAX) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: CHORUS_ERRORS.LIMIT,
+            error: `At most ${CHORUS_GROUP_MAX} Chorus groups are supported`,
+          })
+        }
+
+        const checked = await validateChorusMembers(body.members, existing)
+        if (!checked.ok) {
+          return sendJson(res, checked.status || 400, {
+            ok: false,
+            code: checked.code,
+            error: checked.message,
+          })
+        }
+        const at = new Date().toISOString()
+        const group = {
+          id: existing?.id || requestedId || crypto.randomUUID(),
+          name,
+          createdAt: existing?.createdAt || at,
+          updatedAt: at,
+          members: checked.members,
+        }
+        let conflict = ''
+        let notFound = false
+        let changed = false
+        const saved = await withSettings(async () =>
+          saveSettings((disk) => {
+            const groups = sanitizeChorusGroups(disk.chorusGroups, CHORUS_GROUP_MAX)
+            if (action === 'create') {
+              if (groups.length >= CHORUS_GROUP_MAX) {
+                conflict = 'limit'
+                return { chorusGroups: groups }
+              }
+              if (groups.some((item) => item.id === group.id)) {
+                conflict = 'id'
+                return { chorusGroups: groups }
+              }
+              if (groups.some((item) => item.name.toLowerCase() === group.name.toLowerCase())) {
+                conflict = 'name'
+                return { chorusGroups: groups }
+              }
+              return { chorusGroups: [...groups, group] }
+            }
+            const index = groups.findIndex((item) => item.id === group.id)
+            if (index < 0) {
+              notFound = true
+              return { chorusGroups: groups }
+            }
+            if (existing && groups[index].updatedAt !== existing.updatedAt) {
+              changed = true
+              return { chorusGroups: groups }
+            }
+            if (groups.some((item) => item.id !== group.id && item.name.toLowerCase() === group.name.toLowerCase())) {
+              conflict = 'name'
+              return { chorusGroups: groups }
+            }
+            const next = groups.slice()
+            next[index] = group
+            return { chorusGroups: next }
+          }),
+        )
+        if (notFound) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_ERRORS.GROUP_NOT_FOUND,
+            error: 'Chorus group not found',
+          })
+        }
+        if (changed) {
+          return sendJson(res, 409, {
+            ok: false,
+            code: CHORUS_ERRORS.CONFLICT,
+            error: 'Chorus group changed concurrently; reload and retry',
+          })
+        }
+        if (conflict) {
+          return sendJson(res, conflict === 'limit' ? 400 : 409, {
+            ok: false,
+            code: conflict === 'limit' ? CHORUS_ERRORS.LIMIT : CHORUS_ERRORS.CONFLICT,
+            error:
+              conflict === 'limit'
+                ? `At most ${CHORUS_GROUP_MAX} Chorus groups are supported`
+                : conflict === 'id'
+                  ? 'A Chorus group with that ID already exists'
+                  : 'A Chorus group with that name already exists',
+          })
+        }
+        const savedGroups = sanitizeChorusGroups(saved.chorusGroups, CHORUS_GROUP_MAX)
+        const savedGroup = savedGroups.find((item) => item.id === group.id)
+        if (!savedGroup || savedGroup.updatedAt !== group.updatedAt) {
+          return sendJson(res, 503, {
+            ok: false,
+            code: 'E_CHORUS_SAVE_FAILED',
+            error: 'Could not save Chorus group changes',
+          })
+        }
+        return sendJson(res, 200, { ok: true, group: savedGroup, groups: savedGroups })
       }
 
       // 0.6.0「链接」页：一次把三块取齐（本端会话 / 对端会话 / 现有链接）。

@@ -2,6 +2,40 @@
 
 All notable changes to dsh-WhaleHarmony are documented here. The project was previously named `dsh-peer`; this changelog starts with the first public release, 1.0.0.
 
+## 1.1.0 — 2026-12-30
+
+### Added — Chorus groups and broadcast
+
+- New optional group layer (phase 1 of Chorus; no dashboard/UI yet). Groups are local to each host and stored in `$DSH_HOME/storages/dsh-peer/settings.json` under `chorusGroups`: `{ id, name, createdAt, updatedAt, members: [{ kind: "local"|"peer", peer?, sessionId }] }`. Limits: 2–50 members, at most 50 groups. IDs match `[A-Za-z0-9_-]{1,128}`; names are trimmed, control characters removed, 1–64 characters, and unique per host ignoring case. Writes use the existing settings lock and atomic rename; network probing happens outside the settings lock.
+- Group API under `/api/dsh-whaleharmony` (same auth as the panel): `GET /chorus` returns groups plus live local candidates and Chorus-capable peer sessions; `POST /chorus/groups` supports `create` / `update` / `delete`. A group needs 2–50 members; local members must be live top-level sessions inside `allowWorkspaces`, remote members must be online peers advertising `chorus` + `directed` and list the session in `/sessions`.
+- New `peer_broadcast({ groupId, text, intent?, broadcastId? })` tool. Only a local member session may call it. It sends to every other member: local recipients through `peer_local`'s transport (requires `localEnabled: true`), remote recipients through the normal peer transport with `route.session`. Each recipient is reported separately with `status` in `delivered` / `queued` / `blocked` / `failed`; `counts` are truthful, `ok` requires no failed/blocked recipient, and `complete` requires every recipient to be delivered (`queued` is not delivered). Partial failure is never reported as full success.
+- `broadcastId` is an idempotency key. Per-recipient message ids are derived deterministically (`bc-` + first 32 hex chars of sha256(`broadcastId|kind|peer|sessionId`)); replaying the same key reuses the same ids. Local duplicate attempts are reported as `duplicate: true`; remote retries rely on the receiver's existing id dedupe. A reused key with a different body follows first-write wins and does not create a second copy.
+- Incoming group messages carry `groupId` through `POST /message` to the inbox item, `peer_inbox` (`groupId`, or `null` for old items), delivery audit and queue/outbox entries. A group message must come from a peer member of a group configured on the receiving host, and its `route.session` must be a local member of that group; unknown group, non-member sender/target, missing route or `groupId`+`topicId` together are rejected before dedupe/rate limiting and never fall back to link/pin. Receiving a group message never triggers an automatic broadcast.
+- `/hello.features` adds `chorus: true`. Group sends require a peer that advertises `chorus` + `directed`: explicitly unsupported peers fail locally with `E_CHORUS_UNSUPPORTED` and zero POSTs; offline/unknown capability is queued in the outbox with `groupId` and the same message id, re-checked before every retry; a peer that turns out old gets a dead letter with `phase: "chorus-unsupported"` and is never sent bare.
+- New `chorus.js` helper module (Node built-ins only) with group normalization, validation, message formatting and deterministic ids. `tests/chorus.mjs` covers group API/validation/persistence, local+remote fan-out, partial failure, incoming membership checks, lock boundary, offline outbox/restart, idempotency and capability dead letters.
+
+### Changed
+
+- `package.json`: version `1.1.0`; `files` includes `chorus.js`; `scripts.test` runs `api`, `local`, `topics` and the new `chorus` suite.
+- `README.md` / `README.zh-CN.md` / `docs/PROTOCOL.md`: document Chorus groups, `peer_broadcast`, `groupId`, `features.chorus`, the dual-host group configuration requirement and phase-1 limitations.
+- `/hello.features` now also advertises `chorus`; older additive fields are unchanged. Protocol stays **2**.
+
+### Compatibility
+
+- Existing 1:1 tools, links, topics, blocked retention, `peer_local` and outbox semantics are unchanged. `groupId` and the new fields are additive; old peers ignore them. Group broadcast requires both hosts to configure the same group id/members; there is no group membership synchronization or server.
+- Group names do not carry `createdBy`; audit traces can be added in a later phase if needed. Groups do not combine with `topicId` in this release. The 1.1.0 phase has no dashboard/client UI; the CSS network dashboard is planned for the next phase.
+- Supported DSH range is unchanged: `>=0.4.0-rc.1 <0.5.0`.
+
+### Tests
+
+- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5 (node:test cases; multiple assertions each). The new Chorus suite was also run against the unmodified 1.0.2 tree as a red baseline and failed before the implementation.
+
+### Upgrade notes
+
+- Restart DSH after upgrading (modules are cached per URL).
+- Both hosts need 1.1.0 for group broadcast. Configure the same group id and matching members on both hosts (each host keeps its own `chorusGroups`); a remote member needs `features.chorus` and `features.directed`.
+- Local group recipients require `localEnabled: true`; without it those recipients are reported as failed with `E_CHORUS_LOCAL_DISABLED` while remote recipients can still be delivered.
+
 ## 1.0.2 — 2026-12-28
 
 ### Changed
