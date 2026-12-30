@@ -165,8 +165,14 @@ test('watch helpers: authorization, seq/limit and transcript wording', () => {
   assert.equal(watch.transcriptLimit(99), 20)
   assert.equal(watch.transcriptLimit(0), 20)
 
+  // Real 0.4.1-alpha.1 shape: user/message data IS the UserMessage ({ id, role, content, source? }).
   const events = [
-    { type: 'user/message', seq: 1, time: 1000, data: { message: { content: [{ type: 'text', text: 'hello' }] } } },
+    {
+      type: 'user/message',
+      seq: 1,
+      time: 1000,
+      data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hello' }], source: 'user' },
+    },
     {
       type: 'assistant/message',
       seq: 2,
@@ -181,13 +187,22 @@ test('watch helpers: authorization, seq/limit and transcript wording', () => {
         },
       },
     },
-    { type: 'user/message', seq: 3, time: 3000, data: { message: { content: 'next' } } },
+    { type: 'user/message', seq: 3, time: 3000, data: { id: 'u2', role: 'user', content: 'next', source: 'user' } },
   ]
   const all = watch.extractSegments(events)
   assert.equal(all.length, 4)
+  assert.equal(all[0].role, 'user')
+  assert.equal(all[0].text, 'hello', 'real user/message content is on data.content')
+  assert.equal(all[3].role, 'user')
+  assert.equal(all[3].text, 'next')
   assert.equal(all.some((s) => s.role === 'reasoning' || /SECRET/.test(s.text || '')), false, 'reasoning never extracted')
   assert.equal(all.find((s) => s.role === 'tool').toolName, 'read')
   assert.equal(all[0].at, new Date(1000).toISOString())
+  // Legacy nested fixture (older logs) still extracts.
+  const legacy = watch.extractSegments([
+    { type: 'user/message', seq: 1, time: 1000, data: { message: { content: [{ type: 'text', text: 'legacy' }] } } },
+  ])
+  assert.deepEqual(legacy.map((s) => s.text), ['legacy'])
 
   const since = watch.buildTranscript(events, { sinceSeq: 1, limit: 2 })
   assert.deepEqual(since.segments.map((s) => s.text), ['answer', 'read'])
@@ -313,7 +328,7 @@ async function startHost({ port, peers = [] } = {}) {
 
   const events = new Map()
   events.set(SESSION_A, [
-    { type: 'user/message', seq: 1, time: 1000, data: { message: { content: [{ type: 'text', text: 'q' }] } } },
+    { type: 'user/message', seq: 1, time: 1000, data: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'q' }] } },
     {
       type: 'assistant/message',
       seq: 2,

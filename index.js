@@ -2167,7 +2167,8 @@ export function apply(ctx, config = {}) {
       for (const ev of res?.events || []) {
         if (!ev || !ev.type) continue
         if (ev.type === 'user/message') {
-          const text = textOfMessage(ev.data?.message?.content).trim()
+          // Real user/message data is the UserMessage itself (content directly on data).
+          const text = textOfMessage(ev.data?.message?.content ?? ev.data?.content).trim()
           if (text) out.push({ role: 'user', at: ev.time, text })
         } else if (ev.type === 'assistant/message') {
           for (const seg of segmentsOfMessage(ev.data?.message?.content)) out.push({ ...seg, at: ev.time })

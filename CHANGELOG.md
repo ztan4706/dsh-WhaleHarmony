@@ -38,7 +38,11 @@ All notable changes to dsh-WhaleHarmony are documented here. The project was pre
 
 ### Tests
 
-- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5, `tests/chorus-dashboard.mjs` 7/7 (node:test cases; multiple assertions each). Both Chorus suites were also run against the earlier tree as a red baseline and failed before the implementation.
+- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5, `tests/chorus-dashboard.mjs` 7/7 (node:test cases; multiple assertions each). Both Chorus suites were also run against the earlier tree as a red baseline and failed before the implementation. The 1.1.0 tree was reviewed in two tiers (internal code review plus independent external QA) before release.
+
+### Fixed
+
+- Transcript and preview extraction now reads real `user/message` events, whose `data` is the UserMessage itself (`data.content`; DSH 0.4.x has no `data.message`). A legacy nested `data.message.content` shape is still accepted. The older `/api/dsh-whaleharmony/transcript` reader had the same shape bug and is fixed too. Test fixtures now use the real shape. Known behavior: when the persistence `stat()` reports no `eventCount`, the recent-window read falls back to reading the whole session log (returned output is still bounded to 20 segments / 64 KB).
 
 ### Upgrade notes
 

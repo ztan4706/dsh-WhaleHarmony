@@ -184,7 +184,7 @@ services.set('sessionPersistence', {
     read: async () => ({
       events: [
         { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
-        { type: 'user/message', seq: 1, time: 1000, data: { message: { role: 'user', content: [{ type: 'text', text: '你在吗' }] } } },
+        { type: 'user/message', seq: 1, time: 1000, data: { id: 'u1', role: 'user', content: [{ type: 'text', text: '你在吗' }] } },
         {
           type: 'assistant/message',
           seq: 2,

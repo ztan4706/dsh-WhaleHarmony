@@ -107,7 +107,9 @@ export function extractSegments(events) {
     const seq = Number(ev.seq)
     if (!Number.isFinite(seq)) continue
     if (ev.type === 'user/message') {
-      const text = textOfContent(ev.data?.message?.content)
+      // Real user/message events carry the UserMessage itself as `data`
+      // ({ id, role, content, source? }); older fixtures/logs nest it under `message`.
+      const text = textOfContent(ev.data?.message?.content ?? ev.data?.content)
       if (text.trim()) out.push(clipSegment({ seq, role: 'user', text, at: timeOf(ev) }))
     } else if (ev.type === 'assistant/message') {
       const content = ev.data?.message?.content
