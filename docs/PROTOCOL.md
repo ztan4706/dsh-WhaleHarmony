@@ -26,7 +26,7 @@ Liveness probe and self-introduction. Read-only; safe to call often.
   "peer": "dsh-whaleharmony",
   "version": "1.1.0",
   "protocol": 2,
-  "features": { "directed": true, "links": true, "linkCreate": true, "topics": true, "chorus": true },
+  "features": { "directed": true, "links": true, "linkCreate": true, "topics": true, "chorus": true, "chorusWatch": true },
   "sessions": 1,
   "inbox": 5,
   "outbox": 2,
@@ -48,7 +48,7 @@ Liveness probe and self-introduction. Read-only; safe to call often.
 | `peer` | no | Product identifier; `dsh-whaleharmony` in 1.0.0 (older releases said `dsh-peer`). |
 | `version` | yes | Plugin version string. |
 | `protocol` | 0.4.0+ | Protocol number; absent = 1. |
-| `features` | 0.5.0+ | Capability table. `directed` (explicit route), `links` (link routing), `linkCreate` (peer-initiated link creation), `topics` (1.0.0: topic routing), `chorus` (1.1.0: Chorus group messages with a structured `groupId`). Missing = old peer: directed sends degrade locally, the link page refuses, topic/group sends are never attempted bare. |
+| `features` | 0.5.0+ | Capability table. `directed` (explicit route), `links` (link routing), `linkCreate` (peer-initiated link creation), `topics` (1.0.0: topic routing), `chorus` (1.1.0: Chorus group messages with a structured `groupId`), `chorusWatch` (1.1.0: read-only Chorus activity/transcript watch endpoints and SSE). Missing = old peer: directed sends degrade locally, the link page refuses, topic/group sends are never attempted bare, and the dashboard marks the peer as unsupported for watch. |
 | `sessions` | yes | Number of live sessions. |
 | `inbox` | yes | Inbox size. |
 | `outbox` | 0.4.21+ | Outbox entries waiting for retry. |
@@ -165,7 +165,7 @@ Live sessions on this side (used by the link page). Only peers with `features.li
   "ok": true,
   "name": "peer-b",
   "version": "1.1.0",
-  "features": { "directed": true, "links": true, "linkCreate": true, "chorus": true },
+  "features": { "directed": true, "links": true, "linkCreate": true, "chorus": true, "chorusWatch": true },
   "sessions": [
     { "id": "session-00000001-0000-4000-8000-000000000001", "short": "00000001", "title": "Review", "preset": "standard", "busy": false, "links": [] }
   ]
@@ -190,6 +190,85 @@ Create a 1:1 link between one session on each side.
 Response: `{ "ok": true, "link": { id, peer, local, remoteHint }, "session": { id, short, title } }`.
 
 Errors: `400 E_NO_FROM_SESSION`, `400 E_ACTION`, `404 E_SESSION_NOT_FOUND`, `500 E_CREATE_FAILED`. Repeated requests for the same `(peer, local, remoteHint)` are idempotent.
+
+## Read-only Chorus watch endpoints (1.1.0)
+
+These endpoints expose bounded, read-only state and output of a configured Chorus group. They never inject into a session, start a turn, write a session log, or return reasoning content.
+
+All three require the normal bearer token (or query `token`) and the query parameters `groupId`, `from` and `fromSession`:
+
+| Check (in order) | Failure |
+| --- | --- |
+| `groupId` matches `[A-Za-z0-9_-]{1,128}` | `400 E_CHORUS_BAD_GROUP` |
+| This host has a group with that id | `404 E_CHORUS_GROUP_NOT_FOUND` |
+| `from` + `fromSession` is a `kind: "peer"` member of that group | `403 E_CHORUS_FORBIDDEN` |
+| (transcript only) `sessionId` is a `kind: "local"` member of that group | `404 E_CHORUS_SESSION_NOT_FOUND` |
+
+Nothing falls back to another group or session. Non-GET methods on these paths return `405` with `Allow: GET`.
+
+### GET /chorus/activity
+
+Snapshot of this host's local members of that group:
+
+```json
+{
+  "ok": true,
+  "groupId": "review-team",
+  "asOf": "2026-12-30T04:00:05.000Z",
+  "ttlMs": 15000,
+  "members": [
+    {
+      "kind": "local", "peer": null, "sessionId": "session-…", "short": "…", "title": "…", "host": "host-b",
+      "presence": "online", "state": "tool",
+      "detail": { "toolName": "pwsh", "waitKind": null, "since": "2026-12-30T04:00:00.000Z" },
+      "asOf": "2026-12-30T04:00:05.000Z", "seq": 123, "stale": false,
+      "preview": { "role": "assistant", "text": "…", "truncated": true, "at": "…" }
+    }
+  ]
+}
+```
+
+`state` is one of `thinking`, `streaming`, `tool`, `waiting`, `idle`, `unknown` (and `offline` when a local member session is not live). Priority: `offline/unknown` > `waiting` > `tool` > `thinking/streaming` > `idle` > `unknown`. Activity older than `ttlMs` (default 15000 ms) is reported as `unknown` with `stale: true`; after a host restart nothing is assumed idle. `detail.waitKind` is `approval` or `question` when observable, otherwise `null`. `preview` is the latest transcript segment only (truncated to 240 characters). No cwd, token or path is returned.
+
+### GET /chorus/activity/stream
+
+Same authorization as `/chorus/activity`; returns `text/event-stream; charset=utf-8` after all checks pass (failures return JSON status codes before any stream headers). Frames:
+
+- `retry: 3000`
+- `event: snapshot` — same shape as `/chorus/activity`, sent on connect and after a reconnect.
+- `event: update` — `{ ok, groupId, asOf, members: [changed…], removed: [memberKey…] }` plus an `id:` cursor. Member keys are `local:<sessionId>` / `peer:<peer>:<sessionId>`; `removed` lists keys.
+- Comment heartbeat `: ping` every 15 s.
+
+Concurrency limits: at most 64 streams served per host (`503 E_CHORUS_BUSY` beyond that). The stream ends when the client closes the connection or the plugin unloads.
+
+### GET /chorus/transcript
+
+Query: `groupId`, `sessionId`, `from`, `fromSession`, optional `sinceSeq` **or** `beforeSeq` (non-negative integer seq, mutually exclusive), optional `limit` (default and maximum 20). Bad seq → `400 E_CHORUS_BAD_SEQ`.
+
+```json
+{
+  "ok": true,
+  "groupId": "review-team",
+  "sessionId": "session-…",
+  "segments": [
+    { "seq": 12, "role": "assistant", "text": "…", "at": "2026-12-30T04:00:00.000Z" },
+    { "seq": 13, "role": "tool", "text": "pwsh", "toolName": "pwsh", "at": "…" }
+  ],
+  "nextSeq": 13,
+  "hasMore": true,
+  "truncated": false
+}
+```
+
+Only `user/message` text, `assistant/message` text and tool-call names are extracted. Reasoning blocks are dropped before anything is serialized. Each response is capped at 20 segments and 64 KB; `truncated: true` means a segment or the window was clipped. `sinceSeq` returns segments newer than the cursor (oldest first), `beforeSeq` the latest segments older than the cursor (oldest first); without a cursor the latest `limit` segments are returned.
+
+### Panel-side equivalents (same-origin, webServer auth required)
+
+- `GET /api/dsh-whaleharmony/chorus/activity?groupId=…` — group view including local members and cached remote members; also returns `peers: [{ name, online, chorusWatch, error }]`.
+- `GET /api/dsh-whaleharmony/chorus/stream?groupId=…` — SSE `snapshot` / `update` for the whole group; the host opens at most one upstream watch stream per (group, peer) and fans changes out to local subscribers. At most 32 dashboard streams per host (`503 E_CHORUS_BUSY`).
+- `GET /api/dsh-whaleharmony/chorus/transcript?groupId=…&sessionId=…` — local member read, or an authorized proxy call to the member's peer (using this host's first local member of the group as `fromSession`).
+
+Viewers are configured group-member sessions on the serving host; a peer without `features.chorusWatch` is shown as unsupported and is never asked to stream.
 
 ## Delivery semantics
 

@@ -6,7 +6,7 @@ All notable changes to dsh-WhaleHarmony are documented here. The project was pre
 
 ### Added — Chorus groups and broadcast
 
-- New optional group layer (phase 1 of Chorus; no dashboard/UI yet). Groups are local to each host and stored in `$DSH_HOME/storages/dsh-peer/settings.json` under `chorusGroups`: `{ id, name, createdAt, updatedAt, members: [{ kind: "local"|"peer", peer?, sessionId }] }`. Limits: 2–50 members, at most 50 groups. IDs match `[A-Za-z0-9_-]{1,128}`; names are trimmed, control characters removed, 1–64 characters, and unique per host ignoring case. Writes use the existing settings lock and atomic rename; network probing happens outside the settings lock.
+- New optional group layer (Chorus phase 1; the phase-2 dashboard is listed below). Groups are local to each host and stored in `$DSH_HOME/storages/dsh-peer/settings.json` under `chorusGroups`: `{ id, name, createdAt, updatedAt, members: [{ kind: "local"|"peer", peer?, sessionId }] }`. Limits: 2–50 members, at most 50 groups. IDs match `[A-Za-z0-9_-]{1,128}`; names are trimmed, control characters removed, 1–64 characters, and unique per host ignoring case. Writes use the existing settings lock and atomic rename; network probing happens outside the settings lock.
 - Group API under `/api/dsh-whaleharmony` (same auth as the panel): `GET /chorus` returns groups plus live local candidates and Chorus-capable peer sessions; `POST /chorus/groups` supports `create` / `update` / `delete`. A group needs 2–50 members; local members must be live top-level sessions inside `allowWorkspaces`, remote members must be online peers advertising `chorus` + `directed` and list the session in `/sessions`.
 - New `peer_broadcast({ groupId, text, intent?, broadcastId? })` tool. Only a local member session may call it. It sends to every other member: local recipients through `peer_local`'s transport (requires `localEnabled: true`), remote recipients through the normal peer transport with `route.session`. Each recipient is reported separately with `status` in `delivered` / `queued` / `blocked` / `failed`; `counts` are truthful, `ok` requires no failed/blocked recipient, and `complete` requires every recipient to be delivered (`queued` is not delivered). Partial failure is never reported as full success.
 - `broadcastId` is an idempotency key. Per-recipient message ids are derived deterministically (`bc-` + first 32 hex chars of sha256(`broadcastId|kind|peer|sessionId`)); replaying the same key reuses the same ids. Local duplicate attempts are reported as `duplicate: true`; remote retries rely on the receiver's existing id dedupe. A reused key with a different body follows first-write wins and does not create a second copy.
@@ -14,27 +14,39 @@ All notable changes to dsh-WhaleHarmony are documented here. The project was pre
 - `/hello.features` adds `chorus: true`. Group sends require a peer that advertises `chorus` + `directed`: explicitly unsupported peers fail locally with `E_CHORUS_UNSUPPORTED` and zero POSTs; offline/unknown capability is queued in the outbox with `groupId` and the same message id, re-checked before every retry; a peer that turns out old gets a dead letter with `phase: "chorus-unsupported"` and is never sent bare.
 - New `chorus.js` helper module (Node built-ins only) with group normalization, validation, message formatting and deterministic ids. `tests/chorus.mjs` covers group API/validation/persistence, local+remote fan-out, partial failure, incoming membership checks, lock boundary, offline outbox/restart, idempotency and capability dead letters.
 
+### Added — Chorus dashboard and read-only watch (phase 2)
+
+- New **Chorus** page in the Web UI (`main` slot `dsh-whaleharmony-chorus`, sidebar entry order 31): pick a configured group, see its member sessions as a pure-CSS network (group centre, members clustered by host, animated edges for active members), per-member state badges (`thinking` / `streaming` / `tool` / `waiting` / `idle` / `offline` / `unknown`), and click a node to open the read-only output drawer. The page respects `prefers-reduced-motion`, never relies on colour alone (text + shape + ARIA), is keyboard focusable, falls back to a list on narrow screens, uses only `--dsw-alias-*` theme tokens and Client locale labels (zh/en). It never injects into sessions or writes logs.
+- New `chorus-state.js` (in-memory, bounded to 2000 sessions): folds `agent/status`, `agent/paused` / `agent/resumed`, `agent/assistant-stream` and live `session/event` records (`tool/call`, `tool/result`, `assistant/message`, `turn/start`, `turn/end`) into one of the state names above. Priority: `offline/unknown` > `waiting` > `tool` > `thinking/streaming` > `idle` > `unknown`. Activity older than 15 s becomes `unknown`; after a host restart everything starts as `unknown` (never assumed idle). `waitKind` distinguishes awaiting approval vs awaiting a user answer when the corresponding waterfall is observable, otherwise it is `null` ("needs a human").
+- New panel API (same auth as the rest of `/api/dsh-whaleharmony`): `GET /api/dsh-whaleharmony/chorus/activity?groupId=...` returns only that group's members (local state + cached remote members + peer capability summary); `GET /api/dsh-whaleharmony/chorus/stream?groupId=...` is an SSE stream (`snapshot` then `update` with `id:`, `retry: 3000` and a `: ping` heartbeat every 15 s); `GET /api/dsh-whaleharmony/chorus/transcript?groupId=...&sessionId=...` returns bounded segments (default/max 20 per response, ≤ 64 KB, `sinceSeq` / `beforeSeq`, `truncated`, `hasMore`). Reasoning blocks are dropped everywhere; only visible text and tool names leave the host. An unknown group or non-member session returns 404; bad cursors return 400.
+- New cross-host read-only protocol: `/hello.features` and `/sessions` add `chorusWatch: true`; the peer HTTP server gains `GET /chorus/activity`, `GET /chorus/activity/stream` (SSE) and `GET /chorus/transcript`, protected by the existing Bearer token plus `from` + `fromSession`, which must identify a `peer` member of the same group on the serving host (the transcript's `sessionId` must be one of that host's local members of the group). Missing/invalid group or caller → 400/403/404, never falling back to another group/session. Peers without `chorusWatch` are shown as unsupported and are never asked for a stream.
+- Upstream watch streams are shared per (group, peer), reconnected with 1/2/5/10 s backoff carrying `Last-Event-ID`, and fanned out to local dashboard subscribers with a 250 ms coalescing window. Limits: 32 downstream panel streams per host, 64 upstream streams per host, one upstream stream per (group, peer). If the dashboard stream fails, the page falls back to 5 s polling of `/chorus/activity` while visible; polling pauses when the tab is hidden. `GET /api/dsh-whaleharmony/chorus` now caches `/hello` probes for 5 s with one in-flight request.
+- New `chorus-watch.js` helper module (pure validation, transcript windowing, SSE frame formatting) and `tests/chorus-dashboard.mjs` (state machine, transcript rules, authorization, panel/peer endpoints and SSE snapshot/update fan-out).
+- `client.js`: registers the new Chorus page and sidebar icon, plus a zh/en Client locale dictionary.
+
 ### Changed
 
-- `package.json`: version `1.1.0`; `files` includes `chorus.js`; `scripts.test` runs `api`, `local`, `topics` and the new `chorus` suite.
-- `README.md` / `README.zh-CN.md` / `docs/PROTOCOL.md`: document Chorus groups, `peer_broadcast`, `groupId`, `features.chorus`, the dual-host group configuration requirement and phase-1 limitations.
-- `/hello.features` now also advertises `chorus`; older additive fields are unchanged. Protocol stays **2**.
+- `package.json`: version `1.1.0`; `files` includes `chorus.js`, `chorus-state.js` and `chorus-watch.js`; `scripts.test` runs `api`, `local`, `topics`, `chorus` and `chorus-dashboard`.
+- `README.md` / `README.zh-CN.md` / `docs/PROTOCOL.md`: document Chorus groups, `peer_broadcast`, `groupId`, `features.chorus`, the dashboard page, `features.chorusWatch`, the read-only watch endpoints and SSE events, the dual-host group configuration requirement and current limitations.
+- `/hello.features` now also advertises `chorus` and `chorusWatch`; older additive fields are unchanged. Protocol stays **2**.
 
 ### Compatibility
 
 - Existing 1:1 tools, links, topics, blocked retention, `peer_local` and outbox semantics are unchanged. `groupId` and the new fields are additive; old peers ignore them. Group broadcast requires both hosts to configure the same group id/members; there is no group membership synchronization or server.
-- Group names do not carry `createdBy`; audit traces can be added in a later phase if needed. Groups do not combine with `topicId` in this release. The 1.1.0 phase has no dashboard/client UI; the CSS network dashboard is planned for the next phase.
+- Group names do not carry `createdBy`; audit traces can be added in a later phase if needed. Groups do not combine with `topicId` in this release. 1.1.0 ships both Chorus phases together: groups/broadcast (phase 1) and the read-only dashboard/SSE watch (phase 2). Dashboard output is read-only and truncated; reasoning never leaves the host.
 - Supported DSH range is unchanged: `>=0.4.0-rc.1 <0.5.0`.
 
 ### Tests
 
-- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5 (node:test cases; multiple assertions each). The new Chorus suite was also run against the unmodified 1.0.2 tree as a red baseline and failed before the implementation.
+- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5, `tests/chorus-dashboard.mjs` 6/6 (node:test cases; multiple assertions each). Both Chorus suites were also run against the earlier tree as a red baseline and failed before the implementation.
 
 ### Upgrade notes
 
 - Restart DSH after upgrading (modules are cached per URL).
 - Both hosts need 1.1.0 for group broadcast. Configure the same group id and matching members on both hosts (each host keeps its own `chorusGroups`); a remote member needs `features.chorus` and `features.directed`.
 - Local group recipients require `localEnabled: true`; without it those recipients are reported as failed with `E_CHORUS_LOCAL_DISABLED` while remote recipients can still be delivered.
+- The Chorus page reads through same-origin SSE (`/api/dsh-whaleharmony/chorus/stream`). If a reverse proxy sits in front of DSH, allow `text/event-stream` and disable response buffering for that path.
+- For remote members to show status, both hosts must run 1.1.0 and configure the same group id/members; the viewing host also needs at least one local member session in that group.
 
 ## 1.0.2 — 2026-12-28
 

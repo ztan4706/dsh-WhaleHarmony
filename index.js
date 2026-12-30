@@ -59,6 +59,21 @@ import {
   sanitizeChorusGroups,
   validBroadcastId,
 } from './chorus.js'
+import { createChorusStateStore } from './chorus-state.js'
+import {
+  CHORUS_WATCH_ERRORS,
+  CHORUS_SSE_HEARTBEAT_MS,
+  CHORUS_SSE_RETRY_MS,
+  CHORUS_SSE_MAX_DOWNSTREAM,
+  CHORUS_SSE_MAX_UPSTREAM,
+  authorizePeerWatch,
+  parseSeqParam,
+  buildTranscript,
+  readSessionEvents,
+  sseFrame,
+  sseComment,
+  sseRetry,
+} from './chorus-watch.js'
 
 export const name = 'dsh-whaleharmony'
 // webServer 是设置面板那几条 /api/dsh-whaleharmony 路由的宿主（见文件末尾「面板 API」）。
@@ -897,6 +912,545 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------- 1.1.0 Chorus groups
   function chorusGroups() {
     return sanitizeChorusGroups(settings.chorusGroups, CHORUS_GROUP_MAX)
+  }
+
+  // ---------------------------------------------------------------- 1.1.0 phase 2: read-only Chorus dashboard
+  const chorusState = createChorusStateStore()
+  const chorusPanelSubs = new Map() // groupId -> Set<sub> (browser SSE)
+  const chorusPeerSubs = new Map() // groupId -> Set<sub> (cross-host SSE served to viewers)
+  const chorusUpstreams = new Map() // `${groupId}|${peer}` -> watcher
+  const chorusSupervisors = new Map() // groupId -> interval
+  const chorusPushTimers = new Map() // groupId -> debounce timer
+  let chorusDownstreamCount = 0
+  let chorusPeerStreamCount = 0
+  let chorusProbeCache = { at: 0, rows: null, inflight: null }
+
+  function chorusMemberViewKey(m) {
+    return m && m.kind === 'peer' ? `peer:${m.peer}:${m.sessionId}` : `local:${m?.sessionId}`
+  }
+
+  /** /hello probes shared for 5s with one in-flight request (phase 1 review P3-7). */
+  async function probePeersCached(force = false) {
+    const nowMs = Date.now()
+    if (!force && chorusProbeCache.rows && nowMs - chorusProbeCache.at < 5000) return chorusProbeCache.rows
+    if (chorusProbeCache.inflight) return chorusProbeCache.inflight
+    const run = probePeers()
+      .then((rows) => {
+        chorusProbeCache = { at: Date.now(), rows, inflight: null }
+        return rows
+      })
+      .catch((err) => {
+        chorusProbeCache.inflight = null
+        throw err
+      })
+    chorusProbeCache.inflight = run
+    return run
+  }
+
+  async function chorusPreviewOf(sessionId) {
+    try {
+      const events = await readSessionEvents(ctx.get?.('sessionPersistence'), sessionId, 40)
+      const { segments } = buildTranscript(events, { limit: 1 })
+      const seg = segments[segments.length - 1]
+      if (!seg) return null
+      const clipped = seg.text.length > 240
+      return {
+        role: seg.role,
+        text: clipped ? seg.text.slice(0, 240) : seg.text,
+        truncated: clipped || Boolean(seg.truncated),
+        at: seg.at ?? null,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  async function chorusLocalMemberView(member) {
+    const id = String(member.sessionId)
+    let live = null
+    try {
+      live = ctx.sessions?.get?.(id) ?? null
+    } catch {
+      live = null
+    }
+    let view
+    if (!live || sessionIsArchived(id, live)) {
+      view = {
+        presence: 'offline',
+        state: 'offline',
+        detail: { toolName: null, waitKind: null, since: null },
+        asOf: iso(),
+        seq: null,
+        stale: true,
+      }
+    } else {
+      const snap = chorusState.snapshot(id)
+      view = {
+        presence: 'online',
+        state: snap.state,
+        detail: snap.detail,
+        asOf: snap.asOf,
+        seq: snap.seq,
+        stale: snap.stale,
+      }
+    }
+    const preview = view.presence === 'online' ? await chorusPreviewOf(id) : null
+    return {
+      kind: 'local',
+      peer: null,
+      sessionId: id,
+      short: shortOf(id),
+      title: sessionTitleOf(id),
+      host: selfName,
+      ...view,
+      preview,
+    }
+  }
+
+  function chorusPeerMemberView(groupId, member, peerMeta) {
+    const watcher = chorusUpstreams.get(`${groupId}|${member.peer}`)
+    const found = watcher && watcher.meta.online ? watcher.members.get(member.sessionId) : null
+    if (found) {
+      return {
+        kind: 'peer',
+        peer: member.peer,
+        sessionId: member.sessionId,
+        short: found.short || shortOf(member.sessionId),
+        title: found.title || shortOf(member.sessionId),
+        host: member.peer,
+        presence: found.presence || 'online',
+        state: found.state || 'unknown',
+        detail: found.detail && typeof found.detail === 'object'
+          ? { toolName: found.detail.toolName ?? null, waitKind: found.detail.waitKind ?? null, since: found.detail.since ?? null }
+          : { toolName: null, waitKind: null, since: null },
+        asOf: found.asOf || iso(),
+        seq: found.seq ?? null,
+        stale: Boolean(found.stale),
+        preview: found.preview ?? null,
+      }
+    }
+    return {
+      kind: 'peer',
+      peer: member.peer,
+      sessionId: member.sessionId,
+      short: shortOf(member.sessionId),
+      title: shortOf(member.sessionId),
+      host: member.peer,
+      presence: peerMeta ? (peerMeta.online === true ? 'online' : 'offline') : 'unknown',
+      state: 'unknown',
+      detail: { toolName: null, waitKind: null, since: null },
+      asOf: iso(),
+      seq: null,
+      stale: true,
+      preview: null,
+    }
+  }
+
+  async function chorusPeersMeta(force = false) {
+    let rows = []
+    try {
+      rows = await probePeersCached(force)
+    } catch {
+      rows = []
+    }
+    return rows.map((r) => ({
+      name: r.name,
+      online: r.online === true,
+      chorusWatch: !!(r.online === true && r.remoteFeatures && r.remoteFeatures.chorusWatch === true),
+      error: r.error || null,
+    }))
+  }
+
+  async function chorusActivitySnapshot(groupId) {
+    maybeReloadSettings('chorus-activity')
+    const group = chorusGroups().find((g) => g.id === groupId)
+    if (!group) return null
+    const peersMeta = await chorusPeersMeta()
+    const byName = new Map(peersMeta.map((p) => [p.name, p]))
+    const members = []
+    for (const m of group.members) {
+      if (m.kind === 'local') members.push(await chorusLocalMemberView(m))
+      else members.push(chorusPeerMemberView(groupId, m, byName.get(m.peer)))
+    }
+    return { ok: true, groupId, asOf: iso(), ttlMs: chorusState.ttlMs, members, peers: peersMeta }
+  }
+
+  function chorusSseHeaders(res) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    if (typeof res.flushHeaders === 'function') res.flushHeaders()
+  }
+
+  function chorusAddSubscriber(map, groupId, req, res, kind) {
+    const sub = {
+      res,
+      groupId,
+      kind,
+      state: null,
+      lastExtra: null,
+      id: 0,
+      closed: false,
+      heartbeat: null,
+      cleanup: null,
+    }
+    if (kind === 'panel') chorusDownstreamCount += 1
+    else chorusPeerStreamCount += 1
+    sub.write = (text) => {
+      if (sub.closed) return
+      try {
+        res.write(text)
+      } catch {
+        if (sub.cleanup) sub.cleanup()
+      }
+    }
+    let set = map.get(groupId)
+    if (!set) {
+      set = new Set()
+      map.set(groupId, set)
+    }
+    set.add(sub)
+    sub.cleanup = () => {
+      if (sub.closed) return
+      sub.closed = true
+      if (sub.heartbeat) {
+        try {
+          clearInterval(sub.heartbeat)
+        } catch {
+          /* ignore */
+        }
+      }
+      const current = map.get(groupId)
+      if (current) {
+        current.delete(sub)
+        if (!current.size) map.delete(groupId)
+      }
+      if (kind === 'panel') {
+        chorusDownstreamCount = Math.max(0, chorusDownstreamCount - 1)
+        if (!(chorusPanelSubs.get(groupId)?.size)) chorusStopGroup(groupId)
+      } else {
+        chorusPeerStreamCount = Math.max(0, chorusPeerStreamCount - 1)
+      }
+      try {
+        res.end()
+      } catch {
+        /* ignore */
+      }
+    }
+    sub.heartbeat = setInterval(() => sub.write(sseComment('ping')), CHORUS_SSE_HEARTBEAT_MS)
+    sub.heartbeat.unref?.()
+    req.on('close', () => {
+      if (sub.cleanup) sub.cleanup()
+    })
+    res.on('close', () => {
+      if (sub.cleanup) sub.cleanup()
+    })
+    return sub
+  }
+
+  function chorusPushToSubscriber(sub, members, extra) {
+    if (sub.closed) return
+    const asOf = iso()
+    const extraChanged = extra ? JSON.stringify(extra) !== sub.lastExtra : false
+    if (!sub.state) {
+      sub.state = new Map()
+      for (const m of members) sub.state.set(chorusMemberViewKey(m), JSON.stringify(m))
+      if (extra) sub.lastExtra = JSON.stringify(extra)
+      sub.id += 1
+      sub.write(
+        sseFrame(
+          'snapshot',
+          { ok: true, groupId: sub.groupId, asOf, ttlMs: chorusState.ttlMs, members, ...(extra || {}) },
+          sub.id,
+        ),
+      )
+      return
+    }
+    const changed = []
+    const removed = []
+    const seen = new Set()
+    for (const m of members) {
+      const key = chorusMemberViewKey(m)
+      seen.add(key)
+      const json = JSON.stringify(m)
+      if (sub.state.get(key) !== json) {
+        sub.state.set(key, json)
+        changed.push(m)
+      }
+    }
+    for (const key of [...sub.state.keys()]) {
+      if (!seen.has(key)) {
+        sub.state.delete(key)
+        removed.push(key)
+      }
+    }
+    if (!changed.length && !removed.length && !extraChanged) return
+    if (extra) sub.lastExtra = JSON.stringify(extra)
+    sub.id += 1
+    sub.write(
+      sseFrame(
+        'update',
+        { ok: true, groupId: sub.groupId, asOf, members: changed, removed, ...(extra || {}) },
+        sub.id,
+      ),
+    )
+  }
+
+  async function chorusPushGroup(groupId) {
+    const panel = chorusPanelSubs.get(groupId)
+    const peer = chorusPeerSubs.get(groupId)
+    if ((!panel || !panel.size) && (!peer || !peer.size)) return
+    const group = chorusGroups().find((g) => g.id === groupId)
+    if (!group) return
+    if (panel && panel.size) {
+      const snap = await chorusActivitySnapshot(groupId)
+      if (snap) {
+        for (const sub of [...panel]) chorusPushToSubscriber(sub, snap.members, { peers: snap.peers })
+      }
+    }
+    if (peer && peer.size) {
+      const local = []
+      for (const m of group.members) if (m.kind === 'local') local.push(await chorusLocalMemberView(m))
+      for (const sub of [...peer]) chorusPushToSubscriber(sub, local, null)
+    }
+  }
+
+  function scheduleChorusPush(groupId) {
+    if (!(chorusPanelSubs.get(groupId)?.size) && !(chorusPeerSubs.get(groupId)?.size)) return
+    if (chorusPushTimers.has(groupId)) return
+    const timer = setTimeout(() => {
+      chorusPushTimers.delete(groupId)
+      void chorusPushGroup(groupId)
+    }, 250)
+    timer.unref?.()
+    chorusPushTimers.set(groupId, timer)
+  }
+
+  function onChorusLocalChange(sessionId) {
+    const id = String(sessionId || '')
+    if (!id) return
+    for (const group of chorusGroups()) {
+      if (group.members.some((m) => m.kind === 'local' && String(m.sessionId) === id)) scheduleChorusPush(group.id)
+    }
+  }
+
+  function chorusMakeWatcher(groupId, peerName) {
+    return {
+      key: `${groupId}|${peerName}`,
+      groupId,
+      peerName,
+      members: new Map(),
+      meta: { online: false, chorusWatch: false, error: null },
+      active: false,
+      stopped: false,
+      controller: null,
+      retryMs: 1000,
+      lastEventId: null,
+    }
+  }
+
+  function chorusStopGroup(groupId) {
+    const supervisor = chorusSupervisors.get(groupId)
+    if (supervisor) {
+      clearInterval(supervisor)
+      chorusSupervisors.delete(groupId)
+    }
+    for (const [key, w] of [...chorusUpstreams]) {
+      if (w.groupId !== groupId) continue
+      w.stopped = true
+      w.active = false
+      try {
+        w.controller?.abort()
+      } catch {
+        /* ignore */
+      }
+      chorusUpstreams.delete(key)
+    }
+  }
+
+  function chorusEnsureSupervisor(groupId) {
+    if (!chorusSupervisors.has(groupId)) {
+      const timer = setInterval(() => void chorusSuperviseGroup(groupId), 5000)
+      timer.unref?.()
+      chorusSupervisors.set(groupId, timer)
+    }
+    void chorusSuperviseGroup(groupId)
+  }
+
+  async function chorusSuperviseGroup(groupId) {
+    if (!(chorusPanelSubs.get(groupId)?.size)) return
+    const group = chorusGroups().find((g) => g.id === groupId)
+    if (!group) return
+    let metaRows = []
+    try {
+      metaRows = await chorusPeersMeta(true)
+    } catch {
+      metaRows = []
+    }
+    const byName = new Map(metaRows.map((p) => [p.name, p]))
+    const peerNames = new Set(group.members.filter((m) => m.kind === 'peer').map((m) => m.peer))
+    let changed = false
+    for (const peerName of peerNames) {
+      const key = `${groupId}|${peerName}`
+      let w = chorusUpstreams.get(key)
+      if (!w) {
+        w = chorusMakeWatcher(groupId, peerName)
+        chorusUpstreams.set(key, w)
+      }
+      const meta = byName.get(peerName) || { name: peerName, online: false, chorusWatch: false, error: 'not configured' }
+      if (!meta.online || !meta.chorusWatch) {
+        const nextMeta = {
+          online: meta.online === true,
+          chorusWatch: meta.chorusWatch === true,
+          error: meta.online ? 'unsupported' : (meta.error || 'offline'),
+        }
+        if (
+          w.meta.online !== nextMeta.online ||
+          w.meta.chorusWatch !== nextMeta.chorusWatch ||
+          w.meta.error !== nextMeta.error
+        ) {
+          w.meta = nextMeta
+          changed = true
+        }
+        continue
+      }
+      if (!w.meta.chorusWatch) {
+        w.meta = { ...w.meta, chorusWatch: true }
+        changed = true
+      }
+      if (!w.active) void chorusConnectUpstream(w)
+    }
+    if (changed) scheduleChorusPush(groupId)
+  }
+
+  function chorusParseSseBlock(block) {
+    let event = 'message'
+    let id = null
+    const dataLines = []
+    for (const raw of String(block).split('\n')) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (!line || line.startsWith(':')) continue
+      const i = line.indexOf(':')
+      const field = i < 0 ? line : line.slice(0, i)
+      const value = i < 0 ? '' : line.slice(i + 1).replace(/^ /, '')
+      if (field === 'event') event = value
+      else if (field === 'data') dataLines.push(value)
+      else if (field === 'id') id = value
+    }
+    if (!dataLines.length) return null
+    try {
+      return { event, id, data: JSON.parse(dataLines.join('\n')) }
+    } catch {
+      return null
+    }
+  }
+
+  function chorusStorePeerMember(w, m) {
+    if (!m || typeof m !== 'object') return
+    const sid = String(m.sessionId || '')
+    if (!sid) return
+    w.members.set(sid, m)
+  }
+
+  function chorusHandleUpstreamBlock(w, block) {
+    const parsed = chorusParseSseBlock(block)
+    if (!parsed) return
+    if (parsed.id != null) w.lastEventId = parsed.id
+    const data = parsed.data
+    if (!data || data.ok === false) return
+    if (parsed.event === 'snapshot') {
+      w.members.clear()
+      for (const m of Array.isArray(data.members) ? data.members : []) chorusStorePeerMember(w, m)
+    } else if (parsed.event === 'update') {
+      for (const m of Array.isArray(data.members) ? data.members : []) chorusStorePeerMember(w, m)
+      for (const key of Array.isArray(data.removed) ? data.removed : []) {
+        const text = String(key)
+        const sid = text.startsWith('local:') ? text.slice(6) : text
+        w.members.delete(sid)
+      }
+    }
+    scheduleChorusPush(w.groupId)
+  }
+
+  async function chorusReadSse(body, onBlock) {
+    const reader = body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        buffer = buffer.replace(/\r\n/g, '\n')
+        let idx = buffer.indexOf('\n\n')
+        while (idx >= 0) {
+          const block = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 2)
+          if (block.trim()) onBlock(block)
+          idx = buffer.indexOf('\n\n')
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  async function chorusConnectUpstream(w) {
+    if (w.active || w.stopped) return
+    w.active = true
+    void (async () => {
+      while (!w.stopped) {
+        try {
+          const group = chorusGroups().find((g) => g.id === w.groupId)
+          const local = group?.members.find((m) => m.kind === 'local')
+          if (!group || !local) {
+            w.meta = { ...w.meta, online: false, chorusWatch: true, error: 'not-a-member' }
+            break
+          }
+          const p = peerConfigOf(w.peerName)
+          const base = p ? peerUrl(p) : ''
+          if (!p || !base) {
+            w.meta = { ...w.meta, online: false, chorusWatch: true, error: 'unknown-peer' }
+            break
+          }
+          const target = new URL(base + '/chorus/activity/stream')
+          target.searchParams.set('groupId', w.groupId)
+          target.searchParams.set('from', selfName)
+          target.searchParams.set('fromSession', local.sessionId)
+          const controller = new AbortController()
+          w.controller = controller
+          const headers = { authorization: `Bearer ${p.token || token}`, accept: 'text/event-stream' }
+          if (w.lastEventId) headers['last-event-id'] = String(w.lastEventId)
+          const res = await fetch(target, { headers, signal: controller.signal })
+          if (!res.ok || !res.body) {
+            const body = await res.json().catch(() => ({}))
+            throw new Error(body?.code || body?.error || `HTTP ${res.status}`)
+          }
+          w.meta = { online: true, chorusWatch: true, error: null }
+          w.retryMs = 1000
+          scheduleChorusPush(w.groupId)
+          await chorusReadSse(res.body, (block) => chorusHandleUpstreamBlock(w, block))
+          if (w.stopped) break
+          throw new Error('stream ended')
+        } catch (err) {
+          if (w.stopped) break
+          w.meta = { ...w.meta, online: false, error: String(err?.message ?? err) }
+          scheduleChorusPush(w.groupId)
+          const wait = w.retryMs
+          w.retryMs = Math.min(10000, Math.max(1000, w.retryMs * 2))
+          await new Promise((resolve) => setTimeout(resolve, wait))
+        }
+      }
+      w.active = false
+      w.controller = null
+    })()
   }
 
   function inspectChorusLocalMember(raw) {
@@ -2559,7 +3113,7 @@ export function apply(ctx, config = {}) {
           // 0.5.0：protocol 2 起支持 route（定向投递）与 links；features 让对端知道能力，
           // Capabilities are negotiated up front instead of being guessed after a failure.
           protocol: 2,
-          features: { directed: true, links: true, linkCreate: true, topics: true, chorus: true },
+          features: { directed: true, links: true, linkCreate: true, topics: true, chorus: true, chorusWatch: true },
           sessions: ctx.sessions.list().length,
           inbox: inbox.length,
           outbox: outbox.length,
@@ -2584,7 +3138,7 @@ export function apply(ctx, config = {}) {
           ok: true,
           name: selfName,
           version: PLUGIN_VERSION,
-          features: { directed: true, links: true, linkCreate: true, chorus: true },
+          features: { directed: true, links: true, linkCreate: true, chorus: true, chorusWatch: true },
           sessions: localSessionRows().map((s) => ({
             id: s.id,
             short: s.short,
@@ -2594,6 +3148,87 @@ export function apply(ctx, config = {}) {
             links: s.links.map((l) => ({ peer: l.peer, remoteHint: l.remoteHint })),
           })),
         })
+      }
+
+      // 1.1.0 phase 2: read-only Chorus watch endpoints (group-member authorized, fail closed).
+      if (
+        req.method !== 'GET' &&
+        (url.pathname === '/chorus/activity' ||
+          url.pathname === '/chorus/activity/stream' ||
+          url.pathname === '/chorus/transcript')
+      ) {
+        res.setHeader('allow', 'GET')
+        return reply(405, { ok: false, code: 'E_METHOD_NOT_ALLOWED', error: 'method not allowed' })
+      }
+
+      if (req.method === 'GET' && url.pathname === '/chorus/activity') {
+        maybeReloadSettings('chorus-watch')
+        const authz = authorizePeerWatch(chorusGroups(), {
+          groupId: url.searchParams.get('groupId') || '',
+          from: url.searchParams.get('from') || '',
+          fromSession: url.searchParams.get('fromSession') || '',
+        })
+        if (!authz.ok) return reply(authz.status, { ok: false, code: authz.code, error: authz.message })
+        const members = []
+        for (const m of authz.group.members) {
+          if (m.kind === 'local') members.push(await chorusLocalMemberView(m))
+        }
+        return reply(200, {
+          ok: true,
+          groupId: authz.group.id,
+          asOf: iso(),
+          ttlMs: chorusState.ttlMs,
+          members,
+        })
+      }
+
+      if (req.method === 'GET' && url.pathname === '/chorus/activity/stream') {
+        maybeReloadSettings('chorus-watch')
+        const authz = authorizePeerWatch(chorusGroups(), {
+          groupId: url.searchParams.get('groupId') || '',
+          from: url.searchParams.get('from') || '',
+          fromSession: url.searchParams.get('fromSession') || '',
+        })
+        if (!authz.ok) return reply(authz.status, { ok: false, code: authz.code, error: authz.message })
+        if (chorusPeerStreamCount >= CHORUS_SSE_MAX_UPSTREAM) {
+          return reply(503, { ok: false, code: CHORUS_WATCH_ERRORS.BUSY, error: 'too many watch streams' })
+        }
+        chorusSseHeaders(res)
+        res.write(sseRetry(CHORUS_SSE_RETRY_MS))
+        chorusAddSubscriber(chorusPeerSubs, authz.group.id, req, res, 'peer')
+        void chorusPushGroup(authz.group.id)
+        return
+      }
+
+      if (req.method === 'GET' && url.pathname === '/chorus/transcript') {
+        maybeReloadSettings('chorus-watch')
+        const sessionId = String(url.searchParams.get('sessionId') || '').trim()
+        const authz = authorizePeerWatch(chorusGroups(), {
+          groupId: url.searchParams.get('groupId') || '',
+          from: url.searchParams.get('from') || '',
+          fromSession: url.searchParams.get('fromSession') || '',
+          sessionId,
+        })
+        if (!authz.ok) return reply(authz.status, { ok: false, code: authz.code, error: authz.message })
+        const since = parseSeqParam(url.searchParams.get('sinceSeq'))
+        if (!since.ok) return reply(since.status, { ok: false, code: since.code, error: since.message })
+        const before = parseSeqParam(url.searchParams.get('beforeSeq'))
+        if (!before.ok) return reply(before.status, { ok: false, code: before.code, error: before.message })
+        if (since.value != null && before.value != null) {
+          return reply(400, { ok: false, code: CHORUS_WATCH_ERRORS.BAD_SEQ, error: 'use either sinceSeq or beforeSeq' })
+        }
+        let events = []
+        try {
+          events = await readSessionEvents(ctx.get?.('sessionPersistence'), sessionId, 600)
+        } catch {
+          return reply(500, { ok: false, error: 'transcript unavailable' })
+        }
+        const result = buildTranscript(events, {
+          sinceSeq: since.value,
+          beforeSeq: before.value,
+          limit: url.searchParams.get('limit'),
+        })
+        return reply(200, { ok: true, groupId: authz.group.id, sessionId, ...result })
       }
 
       // 0.6.0：接链。带令牌的对端要求把它的某个会话和本端一个会话对上：
@@ -4258,6 +4893,16 @@ export function apply(ctx, config = {}) {
     }
 
     try {
+      if (
+        method !== 'GET' &&
+        (route === '/api/dsh-whaleharmony/chorus/activity' ||
+          route === '/api/dsh-whaleharmony/chorus/stream' ||
+          route === '/api/dsh-whaleharmony/chorus/transcript')
+      ) {
+        if (typeof res.setHeader === 'function') res.setHeader('allow', 'GET')
+        return sendJson(res, 405, { ok: false, code: 'E_METHOD_NOT_ALLOWED', error: 'method not allowed' })
+      }
+
       if (method === 'GET' && route === '/api/dsh-whaleharmony/state') {
         maybeReloadSettings('state')   // 0.8.0：面板/别的进程改过 settings，先跟盘再报数
         const pinnedId = settings.targetSessionId == null ? null : String(settings.targetSessionId)
@@ -4295,7 +4940,13 @@ export function apply(ctx, config = {}) {
       // 1.1.0 Chorus 群与候选会话。
       if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus') {
         maybeReloadSettings('chorus')
-        const peerRows = await probePeers()
+        let chorusQuery = null
+        try {
+          chorusQuery = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams
+        } catch {
+          chorusQuery = null
+        }
+        const peerRows = await probePeersCached(chorusQuery?.get('refresh') === '1')
         const peerOut = await Promise.all(
           peerRows.map(async (row) => {
             const chorus = row.online === true && row.remoteFeatures?.chorus === true
@@ -4344,6 +4995,164 @@ export function apply(ctx, config = {}) {
           local,
           peers: peerOut,
         })
+      }
+
+      // 1.1.0 phase 2: dashboard activity snapshot (local + cached remote members).
+      if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus/activity') {
+        let q = null
+        try {
+          q = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams
+        } catch {
+          q = null
+        }
+        const groupId = String(q?.get('groupId') || '').trim()
+        if (!isValidGroupId(groupId)) {
+          return sendJson(res, 400, { ok: false, code: CHORUS_WATCH_ERRORS.BAD_GROUP, error: 'groupId is invalid' })
+        }
+        const snap = await chorusActivitySnapshot(groupId)
+        if (!snap) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.GROUP_NOT_FOUND,
+            error: 'no such Chorus group',
+          })
+        }
+        return sendJson(res, 200, snap)
+      }
+
+      // 1.1.0 phase 2: dashboard SSE (same-origin cookie auth through webServer).
+      if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus/stream') {
+        let q = null
+        try {
+          q = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams
+        } catch {
+          q = null
+        }
+        const groupId = String(q?.get('groupId') || '').trim()
+        if (!isValidGroupId(groupId)) {
+          return sendJson(res, 400, { ok: false, code: CHORUS_WATCH_ERRORS.BAD_GROUP, error: 'groupId is invalid' })
+        }
+        maybeReloadSettings('chorus-stream')
+        if (!chorusGroups().some((g) => g.id === groupId)) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.GROUP_NOT_FOUND,
+            error: 'no such Chorus group',
+          })
+        }
+        if (chorusDownstreamCount >= CHORUS_SSE_MAX_DOWNSTREAM) {
+          return sendJson(res, 503, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.BUSY,
+            error: 'too many dashboard streams',
+          })
+        }
+        chorusSseHeaders(res)
+        res.write(sseRetry(CHORUS_SSE_RETRY_MS))
+        chorusAddSubscriber(chorusPanelSubs, groupId, req, res, 'panel')
+        void chorusPushGroup(groupId)
+        chorusEnsureSupervisor(groupId)
+        return
+      }
+
+      // 1.1.0 phase 2: group-scoped transcript (local read or authorized peer proxy).
+      if (method === 'GET' && route === '/api/dsh-whaleharmony/chorus/transcript') {
+        let q = null
+        try {
+          q = new URL(String(req.url || '/'), 'http://127.0.0.1').searchParams
+        } catch {
+          q = null
+        }
+        maybeReloadSettings('chorus-transcript')
+        const groupId = String(q?.get('groupId') || '').trim()
+        if (!isValidGroupId(groupId)) {
+          return sendJson(res, 400, { ok: false, code: CHORUS_WATCH_ERRORS.BAD_GROUP, error: 'groupId is invalid' })
+        }
+        const group = chorusGroups().find((g) => g.id === groupId)
+        if (!group) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.GROUP_NOT_FOUND,
+            error: 'no such Chorus group',
+          })
+        }
+        const sessionId = String(q?.get('sessionId') || '').trim()
+        const member = group.members.find((m) => String(m.sessionId) === sessionId)
+        if (!sessionId || !member) {
+          return sendJson(res, 404, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.SESSION_NOT_FOUND,
+            error: 'session is not a member of this group',
+          })
+        }
+        const since = parseSeqParam(q?.get('sinceSeq'))
+        if (!since.ok) return sendJson(res, since.status, { ok: false, code: since.code, error: since.message })
+        const before = parseSeqParam(q?.get('beforeSeq'))
+        if (!before.ok) return sendJson(res, before.status, { ok: false, code: before.code, error: before.message })
+        if (since.value != null && before.value != null) {
+          return sendJson(res, 400, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.BAD_SEQ,
+            error: 'use either sinceSeq or beforeSeq',
+          })
+        }
+        if (member.kind === 'local') {
+          let events = []
+          try {
+            events = await readSessionEvents(ctx.get?.('sessionPersistence'), sessionId, 600)
+          } catch {
+            return sendJson(res, 502, { ok: false, error: 'transcript unavailable' })
+          }
+          const result = buildTranscript(events, {
+            sinceSeq: since.value,
+            beforeSeq: before.value,
+            limit: q?.get('limit'),
+          })
+          return sendJson(res, 200, { ok: true, groupId, sessionId, ...result })
+        }
+        const local = group.members.find((m) => m.kind === 'local')
+        if (!local) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: CHORUS_WATCH_ERRORS.FORBIDDEN,
+            error: 'no local member session to authorize the read',
+          })
+        }
+        const target = new URLSearchParams({
+          groupId,
+          sessionId,
+          from: selfName,
+          fromSession: local.sessionId,
+        })
+        if (since.value != null) target.set('sinceSeq', String(since.value))
+        if (before.value != null) target.set('beforeSeq', String(before.value))
+        if (q?.get('limit')) target.set('limit', String(q.get('limit')))
+        try {
+          const r = await peerCall(member.peer, `/chorus/transcript?${target.toString()}`, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+          })
+          if (!r.ok) {
+            const status = [400, 403, 404].includes(r.status) ? r.status : 502
+            return sendJson(res, status, {
+              ok: false,
+              code: r.body?.code || null,
+              error: r.body?.error || `peer HTTP ${r.status}`,
+            })
+          }
+          const body = r.body || {}
+          return sendJson(res, 200, {
+            ok: true,
+            groupId,
+            sessionId,
+            segments: Array.isArray(body.segments) ? body.segments : [],
+            nextSeq: body.nextSeq ?? null,
+            hasMore: Boolean(body.hasMore),
+            truncated: Boolean(body.truncated),
+          })
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: String(err?.message ?? err) })
+        }
       }
 
       if (method === 'POST' && route === '/api/dsh-whaleharmony/chorus/groups') {
@@ -4895,7 +5704,95 @@ export function apply(ctx, config = {}) {
       const status = String(payload?.status || '')
       if (!id || !status) return
       agentStatus.set(id, status)
+      chorusState.recordAgentStatus(payload)
+      onChorusLocalChange(id)
     })
+    try {
+      ctx.on('agent/paused', (payload) => {
+        const id = String(payload?.agent?.id || '')
+        if (!id) return
+        chorusState.recordAgentPaused(payload)
+        onChorusLocalChange(id)
+      })
+      ctx.on('agent/resumed', (payload) => {
+        const id = String(payload?.agent?.id || '')
+        if (!id) return
+        chorusState.recordAgentResumed(payload)
+        onChorusLocalChange(id)
+      })
+      ctx.on('agent/assistant-stream', (payload) => {
+        const id = String(payload?.agent?.id || '')
+        if (!id) return
+        chorusState.recordAssistantStream(payload)
+        onChorusLocalChange(id)
+      })
+      ctx.on('session/event', (session, event) => {
+        const id = String(session?.id || '')
+        if (!id) return
+        chorusState.recordSessionEvent(session, event)
+        onChorusLocalChange(id)
+      })
+    } catch {
+      /* older hosts: activity stays unknown */
+    }
+    try {
+      // Observe the two wait-producing waterfalls without claiming them: always pass next().
+      ctx.on('approval/request', (req, next) => {
+        const id = String(req?.agent?.id || '')
+        if (id) chorusState.markRequest(id, 'approval', 1)
+        let released = false
+        const done = () => {
+          if (released || !id) return
+          released = true
+          chorusState.markRequest(id, 'approval', -1)
+        }
+        let out
+        try {
+          out = next()
+        } catch (err) {
+          done()
+          throw err
+        }
+        if (out && typeof out.then === 'function') return out.finally(done)
+        done()
+        return out
+      })
+      ctx.on('user-questions/request', (request, next) => {
+        const id = String(request?.agent?.id || '')
+        if (id) chorusState.markRequest(id, 'question', 1)
+        let released = false
+        const done = () => {
+          if (released || !id) return
+          released = true
+          chorusState.markRequest(id, 'question', -1)
+        }
+        let out
+        try {
+          out = next()
+        } catch (err) {
+          done()
+          throw err
+        }
+        if (out && typeof out.then === 'function') return out.finally(done)
+        done()
+        return out
+      })
+    } catch {
+      /* approval/question events unavailable: waitKind stays null */
+    }
+  }
+
+  // Initial snapshot from the live agent registry; missing status stays unknown, never idle.
+  try {
+    const liveAgents = ctx.get?.('agents')?.list?.() || []
+    for (const a of liveAgents) {
+      const id = String(a?.id || a?.session?.id || '')
+      if (!id) continue
+      const status = a?.status === 'running' || a?.status === 'idle' ? a.status : null
+      chorusState.setInitial(id, status)
+    }
+  } catch {
+    /* no agent registry: unknown */
   }
 
   // 2026-12-07：上次进程没投完的消息，启动后接着投（回过的 200 不能吞）。
@@ -4914,6 +5811,17 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => () => {
     listening = false
     clearInterval(outboxTimer)
+    try {
+      for (const groupId of [...chorusSupervisors.keys()]) chorusStopGroup(groupId)
+      for (const timer of chorusPushTimers.values()) clearTimeout(timer)
+      chorusPushTimers.clear()
+      for (const subs of [...chorusPanelSubs.values(), ...chorusPeerSubs.values()]) {
+        for (const sub of [...subs]) sub.cleanup?.()
+      }
+      chorusState.clear()
+    } catch {
+      /* ignore */
+    }
     try {
       server.close()
     } catch {

@@ -133,6 +133,76 @@ window.__ModuleLoader__.load({
       [data-peer-link-badge]{font-size:10.5px;padding:1px 6px;border-radius:6px;
         background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));
         color:var(--dsw-alias-label-secondary,#c9ccd1)}
+      [data-chorus-page]{display:flex;flex-direction:column;gap:12px;padding:14px 16px 16px;height:100%;min-height:0;overflow:auto}
+      [data-chorus-head]{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      [data-chorus-title]{font-size:14px;font-weight:600}
+      [data-chorus-select]{box-sizing:border-box;padding:6px 8px;border-radius:8px;font:inherit;font-size:12px;
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.16));
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));color:inherit}
+      [data-chorus-btn]{padding:6px 10px;border-radius:8px;font:inherit;font-size:12px;cursor:pointer;
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.16));
+        background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));color:inherit}
+      [data-chorus-btn][disabled]{opacity:.55;cursor:default}
+      [data-chorus-badge]{font-size:11px;padding:1px 7px;border-radius:6px;
+        background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));color:var(--dsw-alias-label-secondary,#c9ccd1)}
+      [data-chorus-note]{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#9aa0a6)}
+      [data-chorus-stage]{position:relative;display:flex;gap:12px;flex:1 1 auto;min-height:0}
+      [data-chorus-net]{position:relative;flex:1 1 auto;min-height:520px;min-width:520px;overflow:hidden;border-radius:12px;
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08));
+        background:var(--dsw-alias-bg-layer-1,rgba(10,12,18,.28))}
+      [data-chorus-edge]{position:absolute;left:50%;top:50%;height:2px;width:var(--cr,160px);transform-origin:0 50%;
+        transform:rotate(var(--ca,0deg));opacity:.35;
+        background:repeating-linear-gradient(90deg,var(--dsw-alias-label-tertiary,#9aa0a6) 0 4px,transparent 4px 9px)}
+      [data-chorus-edge][data-chorus-active="yes"]{opacity:.85;animation:dshc-dash 1s linear infinite}
+      [data-chorus-center]{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;
+        align-items:center;gap:2px;padding:9px 12px;border-radius:12px;z-index:2;
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1));
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.12))}
+      [data-chorus-center-name]{font-size:12.5px;font-weight:600;max-width:140px;text-align:center;word-break:break-word}
+      [data-chorus-center-count]{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#9aa0a6)}
+      [data-chorus-node]{position:absolute;left:50%;top:50%;display:flex;flex-direction:column;align-items:flex-start;gap:2px;
+        width:124px;padding:7px 9px;border-radius:10px;font:inherit;font-size:11px;text-align:left;cursor:pointer;color:inherit;
+        transform:translate(-50%,-50%) rotate(var(--ca,0deg)) translate(var(--cr,160px)) rotate(calc(var(--ca,0deg) * -1));
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1));
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.14))}
+      [data-chorus-node]:focus-visible{outline:2px solid var(--dsw-alias-brand-default,#79c0ff);outline-offset:2px}
+      [data-chorus-node-title]{font-size:11.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:106px}
+      [data-chorus-node-state]{font-size:10.5px;color:var(--dsw-alias-label-secondary,#c9ccd1)}
+      [data-chorus-node-tool]{font-size:10px;font-family:ui-monospace,Consolas,monospace;color:var(--dsw-alias-label-tertiary,#9aa0a6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:106px}
+      [data-chorus-node-host]{font-size:9.5px;color:var(--dsw-alias-label-tertiary,#9aa0a6)}
+      [data-chorus-node].is-thinking::before{content:"";width:7px;height:7px;border-radius:50%;display:block;
+        background:var(--dsw-alias-brand-default,#79c0ff);animation:dshc-pulse 1.4s ease-in-out infinite}
+      [data-chorus-node].is-tool::before{content:"";width:8px;height:8px;border-radius:50%;display:block;box-sizing:border-box;
+        border:2px solid var(--dsw-alias-brand-default,#79c0ff);border-top-color:transparent;animation:dshc-spin 1.6s linear infinite}
+      [data-chorus-node].is-waiting{outline:2px dashed var(--dsw-alias-brand-default,#79c0ff);outline-offset:1px}
+      [data-chorus-node].is-idle{opacity:.8}
+      [data-chorus-node].is-offline{opacity:.45;border-style:dashed}
+      [data-chorus-node].is-unknown{opacity:.6;border-style:dotted}
+      [data-chorus-list]{display:none;flex:1 1 auto;flex-direction:column;gap:6px;overflow:auto}
+      [data-chorus-list-item]{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;font:inherit;font-size:12px;
+        text-align:left;cursor:pointer;color:inherit;
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08));
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}
+      [data-chorus-list-title]{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto;min-width:0}
+      [data-chorus-list-state]{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#9aa0a6);white-space:nowrap}
+      [data-chorus-drawer]{flex:0 0 300px;min-width:0;max-height:70vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;
+        border:1px solid var(--dsw-alias-bg-layer-3,rgba(255,255,255,.08));
+        background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}
+      [data-chorus-drawer-head]{display:flex;align-items:center;justify-content:space-between;gap:8px}
+      [data-chorus-seg]{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:8px;
+        background:var(--dsw-alias-bg-layer-1,rgba(10,12,18,.2))}
+      [data-chorus-seg-role]{font-size:10px;color:var(--dsw-alias-label-tertiary,#9aa0a6)}
+      [data-chorus-seg-text]{font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+      @keyframes dshc-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}
+      @keyframes dshc-spin{to{transform:rotate(360deg)}}
+      @keyframes dshc-dash{to{background-position:18px 0}}
+      @media (prefers-reduced-motion: reduce){[data-chorus-page] *{animation:none!important;transition:none!important}}
+      @media (max-width: 820px){
+        [data-chorus-stage]{flex-direction:column}
+        [data-chorus-net]{display:none}
+        [data-chorus-list]{display:flex}
+        [data-chorus-drawer]{flex:none;max-height:50vh}
+      }
     `
 
     /** 空值统一写成「—」，面板里不留空白 */
@@ -824,6 +894,546 @@ window.__ModuleLoader__.load({
         err ? h('div', { 'data-peer-note': '' }, '状态读不到：' + err) : null,
       )
     }
+    // ------------------------------------------------------------------ Chorus Dashboard (1.1.0 phase 2)
+    const CHORUS_NS = 'dsh-whaleharmony-chorus'
+    const CHORUS_ZH = {
+      sidebar: '群',
+      title: 'Chorus 群',
+      selectLabel: '选择群',
+      noGroups: '还没有群。先用群 API 建一个。',
+      refresh: '刷新',
+      pause: '暂停',
+      resume: '继续',
+      updated: '更新于',
+      errorPrefix: '出错：',
+      'status.live': '实时',
+      'status.polling': '轮询（5s）',
+      'status.paused': '已暂停',
+      'status.idle': '未连接',
+      'status.error': '连接异常',
+      localHost: '本机',
+      'peer.watching': '可看',
+      'peer.offline': '离线',
+      'peer.unsupported': '不支持状态流',
+      emptyMembers: '这个群没有成员。',
+      footNote: '只读视图：不注入会话、不写日志。',
+      drawer: '最近输出',
+      close: '关闭',
+      loading: '加载中…',
+      noSegments: '暂无输出。',
+      loadMore: '加载更多',
+      'role.user': '你',
+      'role.assistant': '助手',
+      'role.tool': '工具',
+      'state.thinking': '思考中',
+      'state.streaming': '输出中',
+      'state.tool': '调用工具',
+      'state.waiting': '等待',
+      'state.idle': '空闲',
+      'state.offline': '离线',
+      'state.unknown': '未知',
+      'wait.approval': '等审批',
+      'wait.question': '等回答',
+      'wait.human': '需人工',
+    }
+    const CHORUS_EN = {
+      sidebar: 'Chorus',
+      title: 'Chorus groups',
+      selectLabel: 'Select group',
+      noGroups: 'No groups yet. Create one through the group API.',
+      refresh: 'Refresh',
+      pause: 'Pause',
+      resume: 'Resume',
+      updated: 'Updated',
+      errorPrefix: 'Error: ',
+      'status.live': 'Live',
+      'status.polling': 'Polling (5s)',
+      'status.paused': 'Paused',
+      'status.idle': 'Idle',
+      'status.error': 'Error',
+      localHost: 'local',
+      'peer.watching': 'watchable',
+      'peer.offline': 'offline',
+      'peer.unsupported': 'no watch stream',
+      emptyMembers: 'This group has no members.',
+      footNote: 'Read-only view: never injects into sessions or writes logs.',
+      drawer: 'Recent output',
+      close: 'Close',
+      loading: 'Loading…',
+      noSegments: 'No output yet.',
+      loadMore: 'Load more',
+      'role.user': 'You',
+      'role.assistant': 'Assistant',
+      'role.tool': 'Tool',
+      'state.thinking': 'Thinking',
+      'state.streaming': 'Streaming',
+      'state.tool': 'Using tool',
+      'state.waiting': 'Waiting',
+      'state.idle': 'Idle',
+      'state.offline': 'Offline',
+      'state.unknown': 'Unknown',
+      'wait.approval': 'Awaiting approval',
+      'wait.question': 'Awaiting answer',
+      'wait.human': 'Needs a human',
+    }
+    let chorusTr = (key) => (CHORUS_ZH[key] !== undefined ? CHORUS_ZH[key] : key)
+
+    const chorusStateClass = (state) => {
+      if (state === 'thinking' || state === 'streaming') return 'thinking'
+      if (state === 'tool' || state === 'waiting' || state === 'idle' || state === 'offline') return state
+      return 'unknown'
+    }
+    const chorusMemberKey = (m) => (m.kind === 'peer' ? 'peer:' + m.peer + ':' + m.sessionId : 'local:' + m.sessionId)
+    const chorusStateLabel = (m) => {
+      const state = m && m.state ? m.state : 'unknown'
+      if (state === 'waiting') {
+        const wk = m.detail && m.detail.waitKind
+        if (wk === 'approval') return chorusTr('wait.approval')
+        if (wk === 'question') return chorusTr('wait.question')
+        return chorusTr('wait.human')
+      }
+      return chorusTr('state.' + state)
+    }
+
+    function ChorusIcon(props) {
+      const size = props && typeof props.size === 'number' ? props.size : 16
+      const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.4 }
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('circle', { cx: 8, cy: 8, r: 2, ...stroke }),
+        h('circle', { cx: 8, cy: 2.8, r: 1.2, fill: 'currentColor' }),
+        h('circle', { cx: 12.5, cy: 10.6, r: 1.2, fill: 'currentColor' }),
+        h('circle', { cx: 3.5, cy: 10.6, r: 1.2, fill: 'currentColor' }),
+        h('path', { d: 'M8 3.9v2.1M9.7 8.9l2.1 1.2M6.3 8.9l-2.1 1.2', ...stroke }),
+      )
+    }
+
+    function ChorusPage() {
+      const tr = (key) => chorusTr(key)
+      const [groups, setGroups] = React.useState([])
+      const [loaded, setLoaded] = React.useState(false)
+      const [groupId, setGroupId] = React.useState('')
+      const [activity, setActivity] = React.useState(null)
+      const [status, setStatus] = React.useState('idle')
+      const [err, setErr] = React.useState('')
+      const [paused, setPaused] = React.useState(false)
+      const [selected, setSelected] = React.useState(null)
+      const [segments, setSegments] = React.useState([])
+      const [segBusy, setSegBusy] = React.useState(false)
+      const [hasMore, setHasMore] = React.useState(false)
+      const [updatedAt, setUpdatedAt] = React.useState('')
+      const [tick, setTick] = React.useState(0)
+
+      const loadGroups = React.useCallback(async () => {
+        try {
+          const d = await jget('/chorus')
+          const list = Array.isArray(d.groups) ? d.groups : []
+          setGroups(list)
+          setLoaded(true)
+          setErr('')
+          setGroupId((cur) => (cur && list.some((g) => g.id === cur) ? cur : list[0] ? list[0].id : ''))
+          return list
+        } catch (e) {
+          setLoaded(true)
+          setErr(String((e && e.message) || e))
+          return []
+        }
+      }, [])
+
+      React.useEffect(() => {
+        void loadGroups()
+      }, [loadGroups, tick])
+
+      React.useEffect(() => {
+        if (!groupId || paused) {
+          setStatus(paused ? 'paused' : 'idle')
+          return undefined
+        }
+        let alive = true
+        let es = null
+        let pollTimer = null
+        let hidden = typeof document !== 'undefined' && Boolean(document.hidden)
+        const storeSnapshot = (data) => {
+          if (!alive) return
+          setActivity(data)
+          setUpdatedAt(data.asOf || new Date().toISOString())
+        }
+        const mergeUpdate = (data) => {
+          if (!alive) return
+          setActivity((prev) => {
+            const base = prev && prev.groupId === groupId ? prev : { ok: true, groupId, members: [], peers: [] }
+            const map = new Map((base.members || []).map((m) => [chorusMemberKey(m), m]))
+            for (const m of data.members || []) map.set(chorusMemberKey(m), m)
+            for (const key of data.removed || []) map.delete(key)
+            return {
+              ...base,
+              groupId,
+              members: [...map.values()],
+              peers: Array.isArray(data.peers) ? data.peers : base.peers,
+              asOf: data.asOf || base.asOf,
+              ttlMs: data.ttlMs || base.ttlMs,
+            }
+          })
+          setUpdatedAt(data.asOf || new Date().toISOString())
+        }
+        const fetchActivity = async () => {
+          try {
+            const d = await jget('/chorus/activity?groupId=' + encodeURIComponent(groupId))
+            if (alive) storeSnapshot(d)
+          } catch (e) {
+            if (alive) setErr(String((e && e.message) || e))
+          }
+        }
+        const stopAll = () => {
+          if (es) {
+            try {
+              es.close()
+            } catch {
+              /* ignore */
+            }
+            es = null
+          }
+          if (pollTimer) {
+            clearInterval(pollTimer)
+            pollTimer = null
+          }
+        }
+        const startPolling = () => {
+          if (!alive || hidden) return
+          setStatus('polling')
+          void fetchActivity()
+          if (!pollTimer) {
+            pollTimer = setInterval(() => {
+              if (!document.hidden) void fetchActivity()
+            }, 5000)
+          }
+        }
+        const startStream = () => {
+          if (!alive || hidden) return
+          if (typeof EventSource === 'undefined') {
+            startPolling()
+            return
+          }
+          try {
+            es = new EventSource(API + '/chorus/stream?groupId=' + encodeURIComponent(groupId))
+            es.addEventListener('snapshot', (ev) => {
+              try {
+                storeSnapshot(JSON.parse(ev.data))
+                setStatus('live')
+              } catch {
+                /* ignore */
+              }
+            })
+            es.addEventListener('update', (ev) => {
+              try {
+                mergeUpdate(JSON.parse(ev.data))
+                setStatus('live')
+              } catch {
+                /* ignore */
+              }
+            })
+            es.onerror = () => {
+              if (!alive) return
+              try {
+                es.close()
+              } catch {
+                /* ignore */
+              }
+              es = null
+              startPolling()
+            }
+            setStatus('live')
+          } catch {
+            startPolling()
+          }
+        }
+        setActivity((prev) => (prev && prev.groupId === groupId ? prev : null))
+        setSelected(null)
+        setSegments([])
+        setHasMore(false)
+        void fetchActivity()
+        startStream()
+        const onVisibility = () => {
+          hidden = typeof document !== 'undefined' && Boolean(document.hidden)
+          stopAll()
+          if (!hidden) startStream()
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+        return () => {
+          alive = false
+          stopAll()
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+        }
+      }, [groupId, paused, tick])
+
+      const openMember = async (member) => {
+        setSelected(member)
+        setSegments([])
+        setHasMore(false)
+        setSegBusy(true)
+        try {
+          const d = await jget(
+            '/chorus/transcript?groupId=' +
+              encodeURIComponent(groupId) +
+              '&sessionId=' +
+              encodeURIComponent(member.sessionId) +
+              '&limit=20',
+          )
+          setSegments(Array.isArray(d.segments) ? d.segments : [])
+          setHasMore(Boolean(d.hasMore))
+        } catch (e) {
+          setErr(String((e && e.message) || e))
+        } finally {
+          setSegBusy(false)
+        }
+      }
+
+      const loadMore = async () => {
+        if (!selected || !segments.length || segBusy) return
+        const seqs = segments.map((s) => Number(s.seq)).filter((n) => Number.isFinite(n))
+        const minSeq = seqs.length ? Math.min.apply(null, seqs) : 0
+        setSegBusy(true)
+        try {
+          const d = await jget(
+            '/chorus/transcript?groupId=' +
+              encodeURIComponent(groupId) +
+              '&sessionId=' +
+              encodeURIComponent(selected.sessionId) +
+              '&limit=20&beforeSeq=' +
+              encodeURIComponent(String(minSeq + 1)),
+          )
+          const incoming = Array.isArray(d.segments) ? d.segments : []
+          setSegments((prev) => {
+            const keyOf = (s) => String(s.seq) + '|' + String(s.role) + '|' + String(s.text)
+            const have = new Set(prev.map(keyOf))
+            return [...incoming.filter((s) => !have.has(keyOf(s))), ...prev]
+          })
+          setHasMore(Boolean(d.hasMore))
+        } catch (e) {
+          setErr(String((e && e.message) || e))
+        } finally {
+          setSegBusy(false)
+        }
+      }
+
+      const members = activity && Array.isArray(activity.members) ? activity.members : []
+      const peers = activity && Array.isArray(activity.peers) ? activity.peers : []
+      const byHost = new Map()
+      for (const m of members) {
+        const host = m.kind === 'peer' ? String(m.peer || m.host || '—') : String(m.host || '—')
+        if (!byHost.has(host)) byHost.set(host, [])
+        byHost.get(host).push(m)
+      }
+      const ordered = []
+      for (const list of byHost.values()) for (const item of list) ordered.push(item)
+      const total = Math.max(ordered.length, 1)
+      const radius = Math.max(140, Math.min(230, 70 + total * 12))
+      const angleOf = (i) => (-90 + (i * 360) / total).toFixed(1) + 'deg'
+      const isActive = (m) => ['thinking', 'streaming', 'tool', 'waiting'].includes(m.state)
+      const hostLabel = (m) => (m.kind === 'peer' ? String(m.peer || m.host || '—') : tr('localHost'))
+      const currentGroup = groups.find((g) => g.id === groupId) || null
+      const statusLabel =
+        status === 'live'
+          ? tr('status.live')
+          : status === 'polling'
+            ? tr('status.polling')
+            : status === 'paused'
+              ? tr('status.paused')
+              : status === 'idle'
+                ? tr('status.idle')
+                : tr('status.error')
+
+      const edgeEls = ordered.map((m, i) =>
+        h('div', {
+          key: 'edge-' + chorusMemberKey(m),
+          'data-chorus-edge': '',
+          'data-chorus-active': isActive(m) ? 'yes' : 'no',
+          style: { '--ca': angleOf(i), '--cr': radius + 'px' },
+          'aria-hidden': 'true',
+        }),
+      )
+
+      const nodeEls = ordered.map((m, i) =>
+        h(
+          'button',
+          {
+            key: 'node-' + chorusMemberKey(m),
+            type: 'button',
+            className: 'dshc-node is-' + chorusStateClass(m.state),
+            'data-chorus-node': '',
+            'data-chorus-state': m.state || 'unknown',
+            style: { '--ca': angleOf(i), '--cr': radius + 'px' },
+            onClick: () => void openMember(m),
+            'aria-label': (m.title || shortId(m.sessionId)) + ' · ' + chorusStateLabel(m) + ' · ' + hostLabel(m),
+            title: (m.detail && m.detail.toolName ? m.detail.toolName + ' · ' : '') + hostLabel(m),
+          },
+          h('span', { key: 'title', 'data-chorus-node-title': '' }, m.title || shortId(m.sessionId)),
+          h('span', { key: 'state', 'data-chorus-node-state': '' }, chorusStateLabel(m)),
+          m.state === 'tool' && m.detail && m.detail.toolName
+            ? h('span', { key: 'tool', 'data-chorus-node-tool': '' }, String(m.detail.toolName))
+            : null,
+          h('span', { key: 'host', 'data-chorus-node-host': '' }, hostLabel(m)),
+        ),
+      )
+
+      const listEls = members.map((m) =>
+        h(
+          'button',
+          {
+            key: 'li-' + chorusMemberKey(m),
+            type: 'button',
+            'data-chorus-list-item': '',
+            onClick: () => void openMember(m),
+          },
+          h('span', { 'data-chorus-list-title': '' }, m.title || shortId(m.sessionId)),
+          h(
+            'span',
+            { 'data-chorus-list-state': '' },
+            chorusStateLabel(m) + (m.state === 'tool' && m.detail && m.detail.toolName ? ' · ' + m.detail.toolName : ''),
+          ),
+          h('span', { 'data-chorus-list-state': '' }, hostLabel(m)),
+        ),
+      )
+
+      const drawer = selected
+        ? h(
+            'aside',
+            { 'data-chorus-drawer': '', 'aria-label': tr('drawer') },
+            h(
+              'div',
+              { 'data-chorus-drawer-head': '' },
+              h(
+                'span',
+                { 'data-chorus-title': '' },
+                (selected.title || shortId(selected.sessionId)) + ' · ' + chorusStateLabel(selected),
+              ),
+              h(
+                'button',
+                { type: 'button', 'data-chorus-btn': '', onClick: () => setSelected(null) },
+                tr('close'),
+              ),
+            ),
+            segments.length
+              ? segments.map((s, i) =>
+                  h(
+                    'div',
+                    { key: 'seg-' + i, 'data-chorus-seg': s.role || 'assistant' },
+                    h(
+                      'span',
+                      { 'data-chorus-seg-role': '' },
+                      tr('role.' + (s.role || 'assistant')) + (s.toolName ? ' · ' + s.toolName : ''),
+                    ),
+                    h('span', { 'data-chorus-seg-text': '' }, String(s.text || '')),
+                  ),
+                )
+              : segBusy
+                ? h('div', { 'data-chorus-note': '' }, tr('loading'))
+                : selected.preview
+                  ? h(
+                      'div',
+                      { 'data-chorus-seg': selected.preview.role || 'assistant' },
+                      h('span', { 'data-chorus-seg-role': '' }, tr('role.' + (selected.preview.role || 'assistant'))),
+                      h('span', { 'data-chorus-seg-text': '' }, String(selected.preview.text || '')),
+                    )
+                  : h('div', { 'data-chorus-note': '' }, tr('noSegments')),
+            hasMore
+              ? h(
+                  'button',
+                  { type: 'button', 'data-chorus-btn': '', disabled: segBusy, onClick: () => void loadMore() },
+                  segBusy ? tr('loading') : tr('loadMore'),
+                )
+              : null,
+          )
+        : null
+
+      return h(
+        'div',
+        { 'data-chorus-page': '' },
+        h(
+          'div',
+          { 'data-chorus-head': '' },
+          h('span', { 'data-chorus-title': '' }, tr('title')),
+          h(
+            'select',
+            {
+              'data-chorus-select': '',
+              value: groupId,
+              onChange: (e) => {
+                setGroupId(e.target.value)
+                setErr('')
+              },
+              'aria-label': tr('selectLabel'),
+            },
+            groups.length
+              ? groups.map((g) =>
+                  h('option', { key: g.id, value: g.id }, g.name + ' (' + (g.members ? g.members.length : 0) + ')'),
+                )
+              : h('option', { value: '' }, tr('noGroups')),
+          ),
+          h(
+            'button',
+            { type: 'button', 'data-chorus-btn': '', onClick: () => setTick((n) => n + 1) },
+            tr('refresh'),
+          ),
+          h(
+            'button',
+            { type: 'button', 'data-chorus-btn': '', onClick: () => setPaused((p) => !p) },
+            paused ? tr('resume') : tr('pause'),
+          ),
+          h('span', { 'data-chorus-badge': '' }, statusLabel),
+          updatedAt ? h('span', { 'data-chorus-note': '' }, tr('updated') + ' ' + updatedAt) : null,
+        ),
+        err ? h('div', { 'data-chorus-note': '' }, tr('errorPrefix') + err) : null,
+        loaded && !groups.length ? h('div', { 'data-chorus-note': '' }, tr('noGroups')) : null,
+        peers.length
+          ? h(
+              'div',
+              { 'data-chorus-note': '' },
+              peers
+                .map(
+                  (p) =>
+                    p.name +
+                    ' · ' +
+                    (p.chorusWatch
+                      ? p.online
+                        ? tr('peer.watching')
+                        : tr('peer.offline')
+                      : tr('peer.unsupported')),
+                )
+                .join(' | '),
+            )
+          : null,
+        h(
+          'div',
+          { 'data-chorus-stage': '' },
+          h(
+            'div',
+            { 'data-chorus-net': '', role: 'group', 'aria-label': currentGroup ? currentGroup.name : tr('title') },
+            edgeEls,
+            h(
+              'div',
+              { 'data-chorus-center': '' },
+              h(
+                'span',
+                { 'data-chorus-center-name': '' },
+                currentGroup ? currentGroup.name : tr('title'),
+              ),
+              h('span', { 'data-chorus-center-count': '' }, String(members.length) + ' · ' + tr('title')),
+            ),
+            nodeEls,
+          ),
+          h(
+            'div',
+            { 'data-chorus-list': '', role: 'list' },
+            members.length ? listEls : h('div', { 'data-chorus-note': '' }, tr('emptyMembers')),
+          ),
+          drawer,
+        ),
+        h('div', { 'data-chorus-note': '' }, tr('footNote')),
+      )
+    }
+
     // ------------------------------------------------------------------ 链接整页（0.6.0）
     /** 左侧入口的图标：两节扣在一起的链环。 */
     function LinkIcon(props) {
@@ -1138,6 +1748,37 @@ window.__ModuleLoader__.load({
         document.head.appendChild(style)
         ctx.effect(() => () => style.remove(), 'dsh-whaleharmony: panel styles')
 
+        // Chorus Dashboard labels: Client locale when present, built-in zh dictionary otherwise.
+        let localeSvc = null
+        try {
+          localeSvc = (typeof ctx.get === 'function' ? ctx.get('locale') : null) || ctx.locale || null
+        } catch {
+          localeSvc = null
+        }
+        if (localeSvc && typeof localeSvc.register === 'function') {
+          try {
+            ctx.effect(
+              () => localeSvc.register(CHORUS_NS, { zh: CHORUS_ZH, en: CHORUS_EN }),
+              'dsh-whaleharmony: chorus locale',
+            )
+            if (typeof localeSvc.bind === 'function') {
+              const bound = localeSvc.bind(CHORUS_NS)
+              if (typeof bound === 'function') {
+                chorusTr = (key) => {
+                  try {
+                    const value = bound(key)
+                    return value === undefined || value === key ? (CHORUS_ZH[key] !== undefined ? CHORUS_ZH[key] : key) : value
+                  } catch {
+                    return CHORUS_ZH[key] !== undefined ? CHORUS_ZH[key] : key
+                  }
+                }
+              }
+            }
+          } catch {
+            /* keep built-in dictionary */
+          }
+        }
+
         // 设置 →「对等连接」
         ctx.slots.inject('settings.section', () =>
           ctx.slots.register(
@@ -1170,6 +1811,16 @@ window.__ModuleLoader__.load({
         )
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-whaleharmony-links', order: 30, label: '链接' }, LinkIcon),
+        )
+        // 1.1.0 phase 2: Chorus Dashboard page + sidebar entry (order 31 next to the links page).
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: 'dsh-whaleharmony-chorus' }, ChorusPage),
+        )
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            { name: 'sidebar.panellist', id: 'dsh-whaleharmony-chorus', order: 31, label: chorusTr('sidebar') },
+            ChorusIcon,
+          ),
         )
       },
     }

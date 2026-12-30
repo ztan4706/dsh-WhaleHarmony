@@ -35,6 +35,8 @@
     "workspace-compat.js",
     "topics.js",
     "chorus.js",
+    "chorus-state.js",
+    "chorus-watch.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -48,7 +50,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "test": "node tests/api.mjs && node tests/local.mjs && node tests/topics.mjs && node tests/chorus.mjs"
+    "test": "node tests/api.mjs && node tests/local.mjs && node tests/topics.mjs && node tests/chorus.mjs && node tests/chorus-dashboard.mjs"
   },
   "engines": {
     "node": ">=22",
