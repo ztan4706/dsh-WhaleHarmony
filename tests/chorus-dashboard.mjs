@@ -125,10 +125,10 @@ test('state store: real tool/result shape pairs through message.toolCallId (out 
   store.recordSessionEvent('s', { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'read' } })
   store.recordSessionEvent('s', { type: 'tool/call', seq: 2, data: { callId: 'c2', name: 'pwsh' } })
   assert.equal(store.snapshot('s').state, 'tool')
-  store.recordSessionEvent('s', { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'c1' } } })
+  store.recordSessionEvent('s', { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'c2' } } })
   assert.equal(store.snapshot('s').state, 'tool')
-  assert.equal(store.snapshot('s').detail.toolName, 'pwsh', 'the remaining call is still the active one')
-  store.recordSessionEvent('s', { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'c2' } } })
+  assert.equal(store.snapshot('s').detail.toolName, 'read', 'c2 completes first; c1 remains the active call')
+  store.recordSessionEvent('s', { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'c1' } } })
   assert.equal(store.snapshot('s').state, 'thinking')
 })
 
@@ -220,7 +220,11 @@ test('watch helpers: authorization, seq/limit and transcript wording', () => {
   assert.ok(Buffer.byteLength(bounded, 'utf8') <= 64 * 1024)
   assert.match(bounded, /trimmed/)
   const hugeMembers = Array.from({ length: 50 }, (_, i) => ({ sessionId: 's'.repeat(3000) + i, title: 't', preview: null }))
-  const fallback = watch.boundSseFrame('snapshot', { ok: true, groupId: 'g', asOf: 'x', members: hugeMembers }, 1)
+  const fallback = watch.boundSseFrame(
+    'snapshot',
+    { ok: true, groupId: 'g'.repeat(200000), asOf: 'a'.repeat(200000), members: hugeMembers },
+    1,
+  )
   assert.ok(Buffer.byteLength(fallback, 'utf8') <= 64 * 1024)
   assert.match(fallback, /"members":\[\]/)
 })

@@ -253,7 +253,14 @@ export function boundSseFrame(event, data, id, maxBytes = 65536) {
   if (fits(frame)) return frame
   return sseFrame(
     event,
-    { ok: true, groupId: data?.groupId ?? null, asOf: data?.asOf ?? null, ttlMs: data?.ttlMs ?? null, members: [], trimmed: true },
+    {
+      ok: true,
+      groupId: typeof data?.groupId === 'string' ? data.groupId.slice(0, 128) : null,
+      asOf: typeof data?.asOf === 'string' ? data.asOf.slice(0, 64) : null,
+      ttlMs: Number.isFinite(Number(data?.ttlMs)) ? Number(data.ttlMs) : null,
+      members: [],
+      trimmed: true,
+    },
     id,
   )
 }
