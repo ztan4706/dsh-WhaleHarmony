@@ -227,3 +227,33 @@ export function sseComment(text) {
 export function sseRetry(ms = CHORUS_SSE_RETRY_MS) {
   return `retry: ${Math.max(0, Math.floor(Number(ms) || 0))}\n\n`
 }
+
+/**
+ * Defensive cap for one SSE frame. Normal payloads never reach the limit; if one does,
+ * drop previews first, then titles, and finally the member list, so a single event can
+ * never exceed 64 KB.
+ */
+export function boundSseFrame(event, data, id, maxBytes = 65536) {
+  const limit = Math.max(1024, Math.floor(Number(maxBytes) || 65536))
+  const fits = (frame) => Buffer.byteLength(frame, 'utf8') <= limit
+  let frame = sseFrame(event, data, id)
+  if (fits(frame)) return frame
+  const stripped = {
+    ...data,
+    trimmed: true,
+    members: Array.isArray(data?.members) ? data.members.map((m) => (m && m.preview ? { ...m, preview: null } : m)) : [],
+  }
+  frame = sseFrame(event, stripped, id)
+  if (fits(frame)) return frame
+  const capped = {
+    ...stripped,
+    members: stripped.members.slice(0, 50).map((m) => ({ ...m, title: String(m?.title ?? '').slice(0, 64) })),
+  }
+  frame = sseFrame(event, capped, id)
+  if (fits(frame)) return frame
+  return sseFrame(
+    event,
+    { ok: true, groupId: data?.groupId ?? null, asOf: data?.asOf ?? null, ttlMs: data?.ttlMs ?? null, members: [], trimmed: true },
+    id,
+  )
+}

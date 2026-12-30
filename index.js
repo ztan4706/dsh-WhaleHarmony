@@ -70,7 +70,7 @@ import {
   parseSeqParam,
   buildTranscript,
   readSessionEvents,
-  sseFrame,
+  boundSseFrame,
   sseComment,
   sseRetry,
 } from './chorus-watch.js'
@@ -1161,7 +1161,7 @@ export function apply(ctx, config = {}) {
       if (extra) sub.lastExtra = JSON.stringify(extra)
       sub.id += 1
       sub.write(
-        sseFrame(
+        boundSseFrame(
           'snapshot',
           { ok: true, groupId: sub.groupId, asOf, ttlMs: chorusState.ttlMs, members, ...(extra || {}) },
           sub.id,
@@ -1191,7 +1191,7 @@ export function apply(ctx, config = {}) {
     if (extra) sub.lastExtra = JSON.stringify(extra)
     sub.id += 1
     sub.write(
-      sseFrame(
+      boundSseFrame(
         'update',
         { ok: true, groupId: sub.groupId, asOf, members: changed, removed, ...(extra || {}) },
         sub.id,

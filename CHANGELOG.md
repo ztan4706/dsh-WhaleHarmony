@@ -38,7 +38,7 @@ All notable changes to dsh-WhaleHarmony are documented here. The project was pre
 
 ### Tests
 
-- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5, `tests/chorus-dashboard.mjs` 6/6 (node:test cases; multiple assertions each). Both Chorus suites were also run against the earlier tree as a red baseline and failed before the implementation.
+- `tests/api.mjs` 57/57, `tests/local.mjs` 33/33, `tests/topics.mjs` 10/10, `tests/chorus.mjs` 5/5, `tests/chorus-dashboard.mjs` 7/7 (node:test cases; multiple assertions each). Both Chorus suites were also run against the earlier tree as a red baseline and failed before the implementation.
 
 ### Upgrade notes
 

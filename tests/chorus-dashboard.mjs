@@ -119,6 +119,19 @@ test('state store: bounded table and missing status stays unknown', () => {
   assert.equal(store.snapshot('a').state, 'unknown')
 })
 
+test('state store: real tool/result shape pairs through message.toolCallId (out of order)', () => {
+  const store = stateMod.createChorusStateStore()
+  store.recordAgentStatus({ agent: { id: 's' }, status: 'running' })
+  store.recordSessionEvent('s', { type: 'tool/call', seq: 1, data: { callId: 'c1', name: 'read' } })
+  store.recordSessionEvent('s', { type: 'tool/call', seq: 2, data: { callId: 'c2', name: 'pwsh' } })
+  assert.equal(store.snapshot('s').state, 'tool')
+  store.recordSessionEvent('s', { type: 'tool/result', seq: 3, data: { message: { toolCallId: 'c1' } } })
+  assert.equal(store.snapshot('s').state, 'tool')
+  assert.equal(store.snapshot('s').detail.toolName, 'pwsh', 'the remaining call is still the active one')
+  store.recordSessionEvent('s', { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'c2' } } })
+  assert.equal(store.snapshot('s').state, 'thinking')
+})
+
 // ------------------------------------------------------------------ unit: watch helpers
 test('watch helpers: authorization, seq/limit and transcript wording', () => {
   const groups = [
@@ -195,6 +208,21 @@ test('watch helpers: authorization, seq/limit and transcript wording', () => {
   const frame = watch.sseFrame('snapshot', { ok: true }, 3)
   assert.match(frame, /id: 3\nevent: snapshot\ndata: \{"ok":true\}\n\n/)
   assert.match(watch.sseFrame('update', { ok: true }), /^event: update\ndata: /)
+
+  const bigMembers = Array.from({ length: 50 }, (_, i) => ({
+    sessionId: 'session-' + i,
+    title: 't'.repeat(3000),
+    preview: { text: 'x'.repeat(240) },
+  }))
+  const rawFrame = watch.sseFrame('snapshot', { ok: true, groupId: 'g', asOf: 'x', members: bigMembers })
+  assert.ok(Buffer.byteLength(rawFrame, 'utf8') > 64 * 1024)
+  const bounded = watch.boundSseFrame('snapshot', { ok: true, groupId: 'g', asOf: 'x', members: bigMembers }, 1)
+  assert.ok(Buffer.byteLength(bounded, 'utf8') <= 64 * 1024)
+  assert.match(bounded, /trimmed/)
+  const hugeMembers = Array.from({ length: 50 }, (_, i) => ({ sessionId: 's'.repeat(3000) + i, title: 't', preview: null }))
+  const fallback = watch.boundSseFrame('snapshot', { ok: true, groupId: 'g', asOf: 'x', members: hugeMembers }, 1)
+  assert.ok(Buffer.byteLength(fallback, 'utf8') <= 64 * 1024)
+  assert.match(fallback, /"members":\[\]/)
 })
 
 // ------------------------------------------------------------------ integration harness

@@ -178,7 +178,9 @@ export function createChorusStateStore(options = {}) {
       rec.tools.set(callId, { name, at: now() })
       rec.lastToolName = name
     } else if (event.type === 'tool/result') {
-      const callId = String(data.callId ?? data.id ?? data.toolCallId ?? '')
+      // Real session events carry the paired id on the result message; synthetic
+      // test shapes may put it at the top level.
+      const callId = String(data.message?.toolCallId ?? data.callId ?? data.id ?? data.toolCallId ?? '')
       if (callId) rec.tools.delete(callId)
       else if (rec.tools.size) rec.tools.delete(rec.tools.keys().next().value)
     } else if (event.type === 'assistant/message') {
